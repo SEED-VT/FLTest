@@ -36,6 +36,15 @@ nvflare = ["nvflare>=2.6,<2.9", "tensorboard>=2.16"]
 # only tokenizers working. torch ships no macOS x86_64 wheel past 2.2.2, so an Intel Mac
 # cannot satisfy that floor at all. Capping below 5 keeps the extra working everywhere.
 hf = ["timm>=1.0", "transformers>=4.40,<5"]
+lm = [
+    "torch>=2.4",
+    "transformers>=4.53,<5",
+    "peft>=0.17,<0.18",
+    "accelerate>=1,<2",
+    # Keep SentencePiece compatible with Flower's protobuf<5 requirement.
+    "sentencepiece==0.2.1",
+    "bitsandbytes>=0.49,<0.50; platform_system == 'Linux'",
+]
 dev = ["pytest>=8.0", "pytest-html>=4.0"]
 docs = ["mkdocs>=1.6", "mkdocs-material>=9.5"]
 

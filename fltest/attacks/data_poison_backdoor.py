@@ -1,4 +1,4 @@
-"""Backdoor data-poisoning attack with a pixel-patch trigger.
+"""Backdoor data poisoning with image-patch or Finance text triggers.
 
 Attacker clients stamp a small bright patch onto a fraction of their images and relabel
 them to ``target_label``. The global model thus learns: *trigger present => target_label*.
@@ -58,16 +58,25 @@ class _BackdoorLoader:
 class BackdoorAttack(ThreatModelBaseClass):
     HOOKS = ("before_client_train", "after_round")
 
-    def __init__(self, target_label: int = 0, infection_rate: float = 0.3,
-                 patch_size: int = 4, patch_value: float = 1.0, **params):
+    def __init__(self, target_label: int | str = 0, infection_rate: float = 0.3,
+                 patch_size: int = 4, patch_value: float = 1.0, trigger: str | None = None, **params):
         super().__init__(**params)
         self.target_label = target_label
         self.infection_rate = infection_rate
         self.patch_size = patch_size
         self.patch_value = patch_value
+        self.trigger = trigger
 
     def before_client_train(self, ctx: HookContext) -> None:
         if not self.targets(ctx.client_id) or ctx.client_data is None:
+            return
+        from fltest.attacks.causal_lm import FinancePoisonLoader, is_causal_lm
+
+        if is_causal_lm(ctx):
+            ctx.client_data = FinancePoisonLoader(
+                ctx.client_data, ctx.cfg, ctx.client_id, ctx.round,
+                trigger=self.trigger, target=self.target_label, infection_rate=self.infection_rate,
+            )
             return
         ctx.client_data = _BackdoorLoader(
             ctx.client_data, self.infection_rate, self.patch_size, self.patch_value, self.target_label
@@ -76,6 +85,11 @@ class BackdoorAttack(ThreatModelBaseClass):
     @torch.no_grad()
     def after_round(self, ctx: HookContext) -> None:
         if ctx.global_state is None or ctx.test_data is None or ctx.cfg is None:
+            return
+        from fltest.attacks.causal_lm import evaluate_text_backdoor, is_causal_lm
+
+        if is_causal_lm(ctx):
+            evaluate_text_backdoor(ctx, self.trigger, self.target_label)
             return
         spec = ctx.cfg
         model = ctx.model

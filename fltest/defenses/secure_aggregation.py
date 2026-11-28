@@ -31,11 +31,10 @@ this is measured rather than assumed — a ratio far below 1 means the mask is c
   claims of the form "under the simulated adversary view, attack Y no longer succeeds" can.
 
 **Participation.** Masks cancel only across exactly the participant set they were built
-for. FLTest's backends use full participation (the reference loop iterates every client;
-the Flower strategy sets ``fraction_fit=1.0``), so the set is ``range(num_clients)``. If a
-run ever aggregates a different number of updates, the leftover masks do *not* cancel and
-the aggregate is silently wrong — so ``before_aggregate`` checks the count and records
-``secagg_participant_mismatch`` rather than letting it pass unnoticed.
+for. A supplied ``selected_clients`` context takes precedence over the configured total;
+the causal-LM Flower path sends the same selected IDs to clients and aggregation. Other
+callers fall back to ``range(num_clients)``. ``before_aggregate`` records count mismatches
+as ``secagg_participant_mismatch``; the LM server rejects incomplete rounds outright.
 """
 
 from __future__ import annotations
@@ -74,6 +73,8 @@ class SecureAggregationDefense(PPFLBaseClass):
     def _participants(self, ctx: HookContext) -> List[int]:
         if self.num_participants is not None:
             return list(range(int(self.num_participants)))
+        if ctx.selected_clients is not None:
+            return list(ctx.selected_clients)
         if ctx.cfg is None:
             return []
         return list(range(int(ctx.cfg.num_clients)))

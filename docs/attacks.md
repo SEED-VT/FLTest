@@ -10,9 +10,11 @@ attacks:
 
 Multiple attacks compose. `target_clients` restricts which clients are adversarial.
 
-`backdoor` and `dlg` operate on pixels, so they apply only to image datasets and raise a
-clear error on a text run. `label_flip`, `sign_flip`, `gaussian`, and `model_replacement`
-work on labels or updates, so they apply to either modality.
+For classification, `backdoor` and `dlg` operate on pixels; `label_flip`, `sign_flip`,
+`gaussian`, and `model_replacement` operate on labels or updates. The Finance causal-LM
+task adds text `label_flip` and `backdoor` poisoning and response-loss membership probes.
+See [Causal language models](causal-lm.md#text-attacks-and-adapter-defenses) for its
+supported parameters, combinations, and `finance_attacks_smoke.yaml` example.
 
 ## Catalog
 
@@ -30,7 +32,8 @@ work on labels or updates, so they apply to either modality.
 
 **`label_flip`** — wraps the attacker's loader and relabels each batch
 (`y → (y+shift) % num_classes`, or a fixed `{src: dst}` mapping). A classic robustness
-attack; weak alone (one of the "naive" attacks the project flags).
+attack; weak alone (one of the "naive" attacks the project flags). For Finance causal
+LMs, it instead reverses sentiment polarity or applies a string-to-string mapping.
 
 **`gaussian`** — adds zero-mean Gaussian noise to the attacker's update
 (`u' = u + N(0, sigma²)`). Naive Byzantine attack; useful as a baseline.
@@ -64,12 +67,14 @@ model only in round 3, at an automatic scale of 4.0. Replacement takes attack su
 | Flower | backdoor only | 0.2724 | 0.8867 |
 | Flower | model replacement | 0.9892 | 0.8506 |
 
-**`backdoor`** — the attacker stamps a bright patch on a fraction (`infection_rate`) of its
+**`backdoor`** — for image classification, the attacker stamps a bright patch on a fraction (`infection_rate`) of its
 images and relabels them to `target_label`; the global model learns
 *trigger ⇒ target_label*. At each round end it measures **attack success rate (ASR)** — the
 fraction of a triggered test set predicted as the target — and records it as a metric. This
 is the headline robustness signal; pair it with a robust-aggregation defense to see ASR drop
 (see [Defenses](defenses.md)).
+For Finance causal LMs, a text `trigger` is appended to training inputs and responses
+are changed to the chosen sentiment label; ASR uses triggered held-out inputs.
 
 **`membership_inference`** — asks whether a given record was in a client's training data,
 which is the canonical privacy attack the proposal cites and the one Pitfall-1 says
@@ -80,6 +85,8 @@ are the held-out test set. It records `membership_inference_auc`, where 0.5 mean
 leakage and 1.0 means members and non-members separate perfectly, alongside
 `membership_loss_gap`. No shadow model is needed, and because it reads only losses it
 applies to text as readily as to images.
+For Finance causal LMs, members are restricted to source records actually consumed
+in successful optimizer steps through the current round, and scores use only response tokens.
 
 For example, `examples/configs/membership_inference.yaml` runs the same overfitted setup
 twice. Undefended it reaches AUC 0.67, and clipping with Gaussian noise takes it to 0.50,

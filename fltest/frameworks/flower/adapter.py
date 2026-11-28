@@ -8,6 +8,7 @@ Ray workers (rebuilt from the spec in :mod:`fltest.frameworks.flower.client`).
 from __future__ import annotations
 
 import os
+import gc
 import sys
 from typing import Any, Dict, Optional
 
@@ -36,14 +37,17 @@ def ray_cluster_address() -> Optional[str]:
     return os.environ.get(RAY_ADDRESS_ENV) or None
 
 
-def ray_backend_config(total_cpus: int, total_gpus: int, num_clients: int) -> Dict[str, Any]:
+def ray_backend_config(total_cpus: int, total_gpus: int, num_clients: int, client_resources=None) -> Dict[str, Any]:
     """Flower's Ray backend settings: a private local Ray sized by the spec, or, when
     ``FLTEST_RAY_ADDRESS`` is set, a connection to that cluster. Ray refuses resource
     arguments when it joins an existing cluster, since the cluster already declares them."""
     per_client_gpu = (total_gpus / num_clients) if total_gpus else 0.0
     address = ray_cluster_address()
     init_args = {"address": address} if address else {"num_cpus": total_cpus, "num_gpus": total_gpus}
-    return {"client_resources": {"num_cpus": 1, "num_gpus": per_client_gpu}, "init_args": init_args}
+    resources = {"num_cpus": 1, "num_gpus": per_client_gpu}
+    if client_resources is not None:
+        resources = client_resources.model_dump()
+    return {"client_resources": resources, "init_args": init_args}
 
 
 def share_with_cluster(c2loader: Dict[int, Any], backend_config: Dict[str, Any]) -> Dict[int, Any]:
@@ -78,11 +82,24 @@ class FlowerAdapter(FrameworkAdapter):
         # Driver-side hook runner (server-side + lifecycle hooks run in this process).
         driver_runner = build_hook_runner(spec)
 
-        init_model = get_model(
-            spec.model_name, spec.model_cache_path, channels=spec.channels,
-            num_classes=spec.num_classes, deterministic=spec.deterministic,
-        )
-        init_params = state_dict_to_ndarrays(init_model.state_dict())
+        state_holder: Dict[str, Any] = {"data_metadata": data.get("metadata", {})}
+        if spec.task == "causal_lm":
+            import torch
+            from fltest.data.causal_lm import adapter_manifest, adapter_parameters, get_causal_model
+
+            init_model = get_causal_model(spec)
+            init_params = adapter_parameters(init_model)
+            state_holder["adapter_manifest"] = adapter_manifest(init_model)
+            del init_model
+            gc.collect()
+            if spec.device == "cuda":
+                torch.cuda.empty_cache()
+        else:
+            init_model = get_model(
+                spec.model_name, spec.model_cache_path, channels=spec.channels,
+                num_classes=spec.num_classes, deterministic=spec.deterministic,
+            )
+            init_params = state_dict_to_ndarrays(init_model.state_dict())
 
         driver_runner.run("before_simulation", HookContext(
             cfg=spec, framework=self.name, run_name=spec.run_name,
@@ -95,12 +112,27 @@ class FlowerAdapter(FrameworkAdapter):
         driver_runner.run("on_data_distribute", ctx_data)
         c2loader = ctx_data.dist_dict if ctx_data.dist_dict is not None else c2loader
 
-        backend_config = ray_backend_config(spec.total_cpus, spec.total_gpus, spec.num_clients)
+        backend_config = ray_backend_config(
+            spec.total_cpus, spec.total_gpus, spec.num_clients, spec.client_resources
+        )
         if ray_cluster_address():
             c2loader = share_with_cluster(c2loader, backend_config)
+            if spec.task == "causal_lm":
+                import ray
 
-        state_holder: Dict[str, Any] = {}
-        server_app = get_server_app(spec, driver_runner, history, test_loader, state_holder)
+                requirements = spec.client_resources.model_dump()
+                if not any(
+                    node["Alive"]
+                    and node["Resources"].get("CPU", 0) >= requirements["num_cpus"]
+                    and node["Resources"].get("GPU", 0) >= requirements["num_gpus"]
+                    for node in ray.nodes()
+                ):
+                    raise ValueError("No Ray node can satisfy the requested LM client_resources")
+
+        server_app = get_server_app(
+            spec, driver_runner, history, test_loader, state_holder,
+            initial_params=init_params if spec.task == "causal_lm" else None,
+        )
         client_app = get_client_app(spec, c2loader)
 
         run_simulation(
@@ -109,6 +141,9 @@ class FlowerAdapter(FrameworkAdapter):
             num_supernodes=spec.num_clients,
             backend_config=backend_config,
         )
+
+        if spec.task == "causal_lm" and set(history) != set(range(spec.num_rounds + 1)):
+            raise RuntimeError("Causal-LM run ended without evaluation of every round")
 
         final_round = max(history) if history else 0
         final_metrics = dict(history.get(final_round, {}))
@@ -124,4 +159,10 @@ class FlowerAdapter(FrameworkAdapter):
         result.history = history
         result.final = dict(ctx_final.metrics)
         result.extras = dict(ctx_final.extras)
+        if spec.task == "causal_lm":
+            result.extras.update(
+                data=state_holder["data_metadata"],
+                adapter_manifest=state_holder["adapter_manifest"],
+                checkpoint=state_holder["checkpoint"],
+            )
         return result

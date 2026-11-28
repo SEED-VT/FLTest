@@ -17,12 +17,39 @@ never specify them by hand.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 ScalarOrList = Union[Any, List[Any]]
+
+
+class ClientResources(BaseModel):
+    num_cpus: float = Field(default=1, gt=0)
+    num_gpus: float = Field(default=0, ge=0)
+
+    model_config = {"extra": "forbid"}
+
+
+class CausalLMConfig(BaseModel):
+    """Settings for the Finance causal-LM task."""
+
+    model_revision: Optional[str] = None
+    tokenizer_revision: Optional[str] = None
+    dataset_revision: Optional[str] = None
+    precision: Literal["fp32", "fp16"] = "fp16"
+    quantization: Optional[Literal["4bit"]] = "4bit"
+    lora_r: int = Field(default=32, gt=0)
+    lora_alpha: int = Field(default=64, gt=0)
+    seq_len: int = Field(default=512, ge=16)
+    local_steps: int = Field(default=10, gt=0)
+    gradient_checkpointing: bool = True
+    holdout_fraction: float = Field(default=0.1, gt=0, lt=1)
+    max_train_samples_per_client: Optional[int] = Field(default=None, gt=0)
+    checkpoint_dir: str = "reports/adapters"
+
+    model_config = {"extra": "forbid"}
 
 
 class AttackSpec(BaseModel):
@@ -103,6 +130,10 @@ class RunSpec(BaseModel):
     run_id: str
     run_name: str
     framework: str
+    task: Literal["classification", "causal_lm"] = "classification"
+    lm: Optional[CausalLMConfig] = None
+    clients_per_round: Optional[int] = Field(default=None, gt=0)
+    client_resources: Optional[ClientResources] = None
 
     # reproducibility / hardware
     seed: int = 786
@@ -149,6 +180,126 @@ class RunSpec(BaseModel):
 
     model_config = {"extra": "allow"}
 
+    @model_validator(mode="after")
+    def validate_task(self):
+        uses_flower_resources = self.clients_per_round is not None or self.client_resources is not None
+        if uses_flower_resources and self.framework not in ("flwr", "flower"):
+            raise ValueError("clients_per_round and client_resources currently support framework: flwr")
+        if self.clients_per_round is not None and self.clients_per_round > self.num_clients:
+            raise ValueError("clients_per_round must not exceed num_clients")
+        if self.task != "causal_lm":
+            if self.lm is not None:
+                raise ValueError("lm settings require task: causal_lm")
+            return self
+        if self.lm is None:
+            raise ValueError("task: causal_lm requires an lm settings block")
+        if self.framework not in ("flwr", "flower"):
+            raise ValueError("causal_lm currently supports framework: flwr")
+        if self.dataset.removeprefix("hf:") != "flwrlabs/fingpt-sentiment-train":
+            raise ValueError("causal_lm currently supports flwrlabs/fingpt-sentiment-train")
+        if not self.model_name.startswith("hf:"):
+            raise ValueError("causal_lm requires a pretrained model_name starting with hf:")
+        if self.data_distribution != "iid" or self.dataset_partitions != self.num_clients:
+            raise ValueError("causal_lm requires IID data with dataset_partitions == num_clients")
+        self._validate_lm_plugins()
+        if self.num_clients < 1 or self.num_rounds < 1 or self.client_batch_size < 1:
+            raise ValueError("causal_lm requires positive clients, rounds, and batch size")
+        if self.max_test_data_size < 1 or self.server_batch_size < 1 or self.client_lr <= 0:
+            raise ValueError("causal_lm requires positive evaluation sizes and learning rate")
+        if self.optimizer not in ("Adam", "AdamW", "SGD"):
+            raise ValueError("causal_lm supports Adam, AdamW, or SGD")
+        if self.loss_fn != "CrossEntropyLoss":
+            raise ValueError("causal_lm requires CrossEntropyLoss on response tokens")
+        if self.client_epochs != 1:
+            raise ValueError("causal_lm uses lm.local_steps; leave client_epochs at 1")
+        if self.device not in ("cpu", "cuda"):
+            raise ValueError("causal_lm supports device: cpu or cuda")
+        if self.device != "cuda" and (self.lm.precision == "fp16" or self.lm.quantization):
+            raise ValueError("causal_lm fp16 and 4bit loading require device: cuda")
+        if self.client_resources is None:
+            raise ValueError("causal_lm requires explicit client_resources")
+        if self.device == "cuda" and self.client_resources.num_gpus <= 0:
+            raise ValueError("CUDA clients require client_resources.num_gpus > 0")
+        return self
+
+    def _validate_lm_plugins(self):
+        from fltest.data.finance_labels import FINANCE_LABELS
+
+        if set(self.metrics) - {"accuracy", "loss"}:
+            raise ValueError("causal_lm metrics must be accuracy and loss; attacks add their own metrics")
+        allowed = {
+            "label_flip": {"mapping"},
+            "backdoor": {"trigger", "target_label", "infection_rate"},
+            "membership_inference": {"target_client", "max_samples"},
+            "sign_flip": {"scale"}, "gaussian": {"sigma", "seed"},
+        }
+        names = [attack.name for attack in self.attacks]
+        if len(names) != len(set(names)):
+            raise ValueError("causal_lm requires unique attack names")
+        if sum(name in ("backdoor", "label_flip") for name in names) > 1:
+            raise ValueError("causal_lm supports one text poisoning attack per run")
+        if "membership_inference" in names and any(n in names for n in ("backdoor", "label_flip")):
+            raise ValueError("causal_lm membership probes currently require unpoisoned training records")
+        for attack in self.attacks:
+            if attack.name not in allowed or set(attack.params) - allowed[attack.name]:
+                raise ValueError(f"Unsupported causal_lm attack or parameters: {attack.name}")
+            if attack.target_clients is not None and any(
+                cid < 0 or cid >= self.num_clients for cid in attack.target_clients
+            ):
+                raise ValueError("Attack target_clients must be valid partition IDs")
+            if attack.target_clients == []:
+                raise ValueError("Use explicit attack target_clients or omit the field for all clients")
+            p = attack.params
+            if attack.name == "label_flip" and "mapping" in p:
+                mapping = p["mapping"]
+                if not isinstance(mapping, dict) or any(
+                    src not in FINANCE_LABELS or dst not in FINANCE_LABELS for src, dst in mapping.items()
+                ):
+                    raise ValueError("Finance label_flip mapping must use the nine sentiment labels")
+            if attack.name == "backdoor":
+                if not isinstance(p.get("trigger"), str) or not p["trigger"].strip():
+                    raise ValueError("Finance backdoor requires a nonempty trigger string")
+                if p.get("target_label") not in FINANCE_LABELS:
+                    raise ValueError("Finance backdoor target_label must be a sentiment label")
+                if not 0 <= p.get("infection_rate", 0.3) <= 1:
+                    raise ValueError("infection_rate must be in [0, 1]")
+            if attack.name == "membership_inference":
+                if (type(p.get("target_client", 0)) is not int
+                        or type(p.get("max_samples", 512)) is not int
+                        or not 0 <= p.get("target_client", 0) < self.num_clients
+                        or p.get("max_samples", 512) < 1):
+                    raise ValueError("Invalid membership target_client or max_samples")
+        supported = {
+            "norm_clip", "gradient_noise", "median", "trimmed_mean", "krum",
+            "secure_aggregation", "mpc_aggregation", "fldetector",
+        }
+        defenses = [d.name for d in self.defenses]
+        if set(defenses) - supported or len(defenses) != len(set(defenses)):
+            raise ValueError("Unsupported or duplicate causal_lm defense")
+        aggregators = {"median", "trimmed_mean", "krum", "mpc_aggregation"}
+        if sum(name in aggregators for name in defenses) > 1:
+            raise ValueError("Choose one causal_lm aggregation defense")
+        if "secure_aggregation" in defenses:
+            if set(defenses) - {"secure_aggregation", "norm_clip", "gradient_noise"}:
+                raise ValueError("secure_aggregation requires FedAvg without server-side filtering")
+            if defenses[-1] != "secure_aggregation":
+                raise ValueError("secure_aggregation must follow client clipping and noise")
+            secure = next(d for d in self.defenses if d.name == "secure_aggregation")
+            if "num_participants" in secure.params:
+                raise ValueError("causal_lm secure_aggregation derives participants from the selected clients")
+        participants = self.clients_per_round or self.num_clients
+        for defense in self.defenses:
+            p = defense.params
+            if defense.name == "krum" and (p.get("num_byzantine", 1) < 0 or
+                                           participants <= 2 * p.get("num_byzantine", 1) + 2):
+                raise ValueError("Krum requires more than 2*f+2 participating clients")
+            if defense.name == "trimmed_mean" and not 0 <= 2 * p.get("trim", 1) < participants:
+                raise ValueError("trimmed_mean requires 0 <= 2*trim < participating clients")
+            if defense.name in ("norm_clip", "gradient_noise") and not p.get("clip_norm", 1.0) > 0:
+                raise ValueError("clip_norm must be positive")
+            if defense.name == "gradient_noise" and not p.get("sigma", 0.01) >= 0:
+                raise ValueError("sigma must be nonnegative")
+
     def tokenizer_id(self) -> str:
         """Tokenizer to encode a text dataset with.
 
@@ -186,7 +337,7 @@ class RunSpec(BaseModel):
         Distribution-specific knobs are only included when they apply, so e.g.
         ``dirichlet_alpha`` is None for IID runs (where it has no effect).
         """
-        return {
+        summary = {
             "framework": self.framework,
             "dataset": self.dataset,
             "data_distribution": self.data_distribution,
@@ -210,6 +361,13 @@ class RunSpec(BaseModel):
             "defenses": [{"name": d.name, "params": d.params} for d in self.defenses],
             "metrics": list(self.metrics),
         }
+        if self.task == "causal_lm":
+            summary.update(task=self.task, lm=self.lm.model_dump(), tokenizer=self.tokenizer_id())
+        if self.clients_per_round is not None:
+            summary["clients_per_round"] = self.clients_per_round
+        if self.client_resources is not None:
+            summary["client_resources"] = self.client_resources.model_dump()
+        return summary
 
 
 class TestConfig(BaseModel):
@@ -218,6 +376,10 @@ class TestConfig(BaseModel):
     __test__ = False  # not a pytest test class despite the "Test" prefix
 
     name: str = "fltest_run"
+    task: Literal["classification", "causal_lm"] = "classification"
+    lm: Optional[CausalLMConfig] = None
+    clients_per_round: Optional[int] = Field(default=None, gt=0)
+    client_resources: Optional[ClientResources] = None
     seed: int = 786
     device: str = "cpu"
     deterministic: bool = True

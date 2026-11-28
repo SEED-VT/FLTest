@@ -88,6 +88,8 @@ def run(config_path: str, output: str, verbose: bool) -> None:
         extra={"total_duration": round(matrix.total_duration, 2)},
     )
     print_run_matrix(config.name, matrix.results, matrix.total_duration, report_path)
+    if any(r.params.get("task") == "causal_lm" and r.status != "success" for r in matrix.results):
+        raise click.ClickException(f"Causal-LM run failed. See {report_path} for the error.")
 
 
 @cli.command()

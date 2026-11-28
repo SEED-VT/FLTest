@@ -74,9 +74,10 @@ run in separate Ray workers.
     entries carry counters rather than learned information, so they pass through unmasked.
 
     Both defenses also assume the participant set is fixed for the round — masks cancel only
-    across exactly the set that produced them. FLTest's backends use full participation, and
-    `secure_aggregation` records `secagg_participant_mismatch` if a round ever aggregates a
-    different number of updates rather than letting the residue pass silently.
+    across exactly the set that produced them. The Finance causal-LM Flower path passes
+    the selected partition IDs to every worker and rejects incomplete rounds.
+    `secure_aggregation` records `secagg_participant_mismatch` when the observed count
+    differs from the expected participant set.
 
 **`secure_aggregation`** — float masking, no quantization. The client uploads
 `x_i + m_i / n_i`; FedAvg's `sum_i (n_i / N) * x_i` then cancels the masks exactly. This is

@@ -64,6 +64,11 @@ def expand_run_specs(config: TestConfig) -> List[RunSpec]:
         model_cache_path=config.model_cache_path, dataset_cache_path=config.dataset_cache_path,
         fw_cache_path=config.fw_cache_path,
     )
+    # Preserve existing run identities when the new options are absent.
+    for key in ("task", "lm", "clients_per_round", "client_resources"):
+        value = getattr(config, key)
+        if value is not None and value != "classification":
+            common[key] = value.model_dump() if hasattr(value, "model_dump") else value
 
     specs: List[RunSpec] = []
     for combo in combos:
@@ -74,7 +79,9 @@ def expand_run_specs(config: TestConfig) -> List[RunSpec]:
             run_label = run.pop("name", framework)
 
             merged: Dict[str, Any] = {**common, **param_set, **run}
-            channels, num_classes = dataset_meta(merged.get("dataset", "mnist"))
+            channels, num_classes = (0, 0) if merged.get("task") == "causal_lm" else dataset_meta(
+                merged.get("dataset", "mnist")
+            )
             merged["channels"], merged["num_classes"] = channels, num_classes
 
             # plugins: per-run override if present, else global config-level.
@@ -96,6 +103,10 @@ def expand_run_specs(config: TestConfig) -> List[RunSpec]:
 
 def prepare_data(spec: RunSpec) -> Dict[str, Any]:
     """Load + partition the dataset and build loaders for a spec (cached)."""
+    if spec.task == "causal_lm":
+        from fltest.data.causal_lm import prepare_finance_data
+
+        return prepare_finance_data(spec)
     dataset_dict = get_cached_federated_dataset(
         spec.dataset, spec.dataset_partitions, spec.dataset_cache_path,
         spec.data_distribution, tokenizer_id=spec.tokenizer_id(),
@@ -122,10 +133,13 @@ class Orchestrator:
 
     def run_spec(self, spec: RunSpec) -> RunResult:
         adapter = get_adapter(spec.framework)
-        data = prepare_data(spec)
+        if spec.task != "causal_lm":
+            data = prepare_data(spec)
         hook_runner = build_hook_runner(spec)
         start = time.time()
         try:
+            if spec.task == "causal_lm":
+                data = prepare_data(spec)
             result = adapter.run_simulation(spec, data, hook_runner)
         except Exception as exc:  # noqa: BLE001 - surface any backend failure as a result
             result = RunResult(

@@ -64,6 +64,9 @@ makes a rigorous setup the default and *checks* for the common pitfalls.
   Hugging Face image-classification id also works by name.
 - **Models:** built-in `LeNet` / `ConvNet` / `MLP`, torchvision architectures such as
   `ResNet18` and `MobileNetV3`, and Hub models written as `hf:<id>`.
+- **Finance causal LMs:** pretrained models with 4-bit LoRA training on Flower,
+  response-only loss, text poisoning, membership probes, and adapter defenses.
+  See the [causal-LM guide](docs/causal-lm.md) for supported combinations and GPU setup.
 
 ## Install (isolated conda env)
 
@@ -73,6 +76,7 @@ conda activate fltest
 pip install -e ".[dev]"                   # core (reference + Flower) + test tooling
 pip install -e ".[nvflare]"               # optional NVFlare backend (needs Python <=3.11)
 pip install -e ".[hf]"                    # optional Hugging Face models and text datasets
+pip install -e ".[lm]"                    # optional Finance causal-LM training and attacks
 ```
 
 CPU is the default and is deterministic; `device: mps` (Apple Silicon) or `device: cuda`

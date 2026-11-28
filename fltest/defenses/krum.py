@@ -25,13 +25,21 @@ class KrumDefense(PPFLBaseClass):
 
     def before_aggregate(self, ctx: HookContext) -> None:
         uw = ctx.updates_and_weights
+        if (getattr(ctx.cfg, "task", None) == "causal_lm" and uw
+                and len(uw) <= 2 * self.f + 2):
+            raise ValueError("Krum requires more than 2*f+2 received clients")
         if not uw or len(uw) < 3:
             return
         updates = [u for u, _ in uw]
         mat = stack(updates)  # (n, dim)
         n = mat.shape[0]
         # squared pairwise distances
-        sq = np.sum((mat[:, None, :] - mat[None, :, :]) ** 2, axis=-1)
+        # Row-wise differences avoid allocating an n*n*adapter_size tensor.
+        sq = np.zeros((n, n), dtype=np.float64)
+        for i in range(n):
+            difference = mat[i + 1:] - mat[i]
+            sq[i, i + 1:] = np.einsum("ij,ij->i", difference, difference)
+            sq[i + 1:, i] = sq[i, i + 1:]
         m = max(1, n - self.f - 2)
         scores = []
         for i in range(n):

@@ -29,6 +29,7 @@ class GradientNoiseDefense(PPFLBaseClass):
         super().__init__(**params)
         self.clip_norm = clip_norm
         self.sigma = sigma
+        self.seed = seed
         self._rng = np.random.default_rng(seed)
 
     def after_client_train(self, ctx: HookContext) -> None:
@@ -44,8 +45,13 @@ class GradientNoiseDefense(PPFLBaseClass):
 
         norm = _global_l2(delta)
         scale = min(1.0, self.clip_norm / (norm + 1e-12))
+        # Flower rebuilds this hook for every fit. Use the client and round so
+        # different workers do not add the identical noise vector on every call.
+        rng = self._rng
+        if ctx.round is not None and ctx.client_id is not None:
+            rng = np.random.default_rng([self.seed, int(ctx.round), int(ctx.client_id)])
         noised = [
-            d * scale + self._rng.normal(0.0, self.sigma, size=d.shape).astype(d.dtype)
+            d * scale + rng.normal(0.0, self.sigma, size=d.shape).astype(d.dtype)
             for d in delta
         ]
         if g is not None:

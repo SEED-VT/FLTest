@@ -9,6 +9,10 @@ driver otherwise.
 
 from __future__ import annotations
 
+import socket
+import gc
+import json
+
 import ray
 from flwr.client import ClientApp, NumPyClient
 
@@ -25,10 +29,12 @@ class FlowerClient(NumPyClient):
         self.cid = cid
         self.hook_runner = hook_runner
         self.trainloader = client_data
-        self.net = get_model(
-            spec.model_name, spec.model_cache_path, channels=spec.channels,
-            num_classes=spec.num_classes, deterministic=spec.deterministic,
-        ).to(spec.device)
+        self.net = None
+        if spec.task != "causal_lm":
+            self.net = get_model(
+                spec.model_name, spec.model_cache_path, channels=spec.channels,
+                num_classes=spec.num_classes, deterministic=spec.deterministic,
+            ).to(spec.device)
 
     def get_properties(self, config):
         """Expose the stable partition ID before fit for selective rounds."""
@@ -36,6 +42,8 @@ class FlowerClient(NumPyClient):
 
     def fit(self, parameters, config):
         spec = self.spec
+        if spec.task == "causal_lm":
+            return self.fit_causal_lm(parameters, config)
         set_parameters(self.net, parameters)
         rnd = int(config.get("server_round", 0))
 
@@ -64,6 +72,62 @@ class FlowerClient(NumPyClient):
         metrics.update(numeric_metrics(ctx_pre.metrics))
         metrics.update(numeric_metrics(ctx_post.metrics))
         return update, n_samples, metrics
+
+    def fit_causal_lm(self, parameters, config):
+        import torch
+        from fltest.data.causal_lm import (
+            adapter_manifest, adapter_parameters, get_causal_model,
+            set_adapter_parameters, train_causal_model,
+        )
+
+        spec = self.spec
+        rnd = int(config["server_round"])
+        selected = tuple(json.loads(config["selected_clients"]))
+        self.net = get_causal_model(spec)
+        ctx = after = None
+        try:
+            manifest = adapter_manifest(self.net)
+            if manifest != config["adapter_manifest"]:
+                raise ValueError("LoRA adapter manifest differs between driver and client")
+            set_adapter_parameters(self.net, parameters)
+            ctx = HookContext(
+                cfg=spec, framework="flwr", run_name=spec.run_name, round=rnd,
+                client_id=self.cid, client_data=self.trainloader, global_state=parameters,
+                selected_clients=selected,
+            )
+            self.hook_runner.run("before_client_train", ctx)
+            loader = ctx.client_data if ctx.client_data is not None else self.trainloader
+            if spec.device == "cuda":
+                torch.cuda.reset_peak_memory_stats()
+            training = {}
+            loss, num_samples = train_causal_model(self.net, loader, spec, rnd, self.cid, training)
+            update = adapter_parameters(self.net)
+            after = HookContext(
+                cfg=spec, framework="flwr", run_name=spec.run_name, round=rnd,
+                client_id=self.cid, client_update=update, num_samples=num_samples,
+                global_state=parameters, model=self.net,
+                selected_clients=selected,
+            )
+            self.hook_runner.run("after_client_train", after)
+            metrics = {
+                "cid": self.cid, "train_loss": loss, "adapter_manifest": manifest,
+                "local_steps": spec.lm.local_steps, "host": socket.gethostname(),
+                "trained_sample_ids": json.dumps(training["trained_sample_ids"]),
+                "poisoned_samples": len(training["poisoned_sample_ids"]),
+                "peak_memory_mib": torch.cuda.max_memory_reserved() / 1024**2
+                if spec.device == "cuda" else 0.0,
+            }
+            metrics.update(numeric_metrics(ctx.metrics))
+            metrics.update(numeric_metrics(after.metrics))
+            update = after.client_update if after.client_update is not None else update
+            return update, num_samples, metrics
+        finally:
+            if after is not None:
+                after.model = None
+            self.net = None
+            gc.collect()
+            if spec.device == "cuda":
+                torch.cuda.empty_cache()
 
     def evaluate(self, parameters, config):
         set_parameters(self.net, parameters)

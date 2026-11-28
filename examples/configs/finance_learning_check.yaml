@@ -1,0 +1,36 @@
+# Five-round learning check on the same 16-example holdout as finance_smoke.yaml.
+name: finance_learning_check
+task: causal_lm
+dataset: hf:flwrlabs/fingpt-sentiment-train
+model_name: hf:HuggingFaceTB/SmolLM2-135M-Instruct
+seed: 786
+device: cuda
+total_cpus: 8
+total_gpus: 2
+num_clients: 2
+dataset_partitions: 2
+clients_per_round: 2
+num_rounds: 5
+client_batch_size: 2
+client_lr: 0.00005
+optimizer: AdamW
+server_batch_size: 4
+max_test_data_size: 16
+client_resources: {num_cpus: 2, num_gpus: 1}
+lm:
+  model_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  tokenizer_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  dataset_revision: d01aba2a91252c687bc35e4da659ab73ac70ea27
+  precision: fp16
+  quantization: 4bit
+  lora_r: 32
+  lora_alpha: 64
+  seq_len: 256
+  local_steps: 10
+  gradient_checkpointing: true
+  holdout_fraction: 0.1
+  max_train_samples_per_client: 32
+  checkpoint_dir: reports/adapters
+metrics: [accuracy, loss]
+runs:
+  - {framework: flwr, name: clean}
