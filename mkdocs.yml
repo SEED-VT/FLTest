@@ -49,6 +49,7 @@ nav:
       - Configuration reference: configuration.md
       - Config fuzzing: fuzzing.md
       - Multi-node clusters: multi-node.md
+      - Causal language models: causal-lm.md
   - Components:
       - Datasets: datasets.md
       - Attacks: attacks.md

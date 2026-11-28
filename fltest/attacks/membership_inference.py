@@ -97,6 +97,9 @@ class MembershipInferenceAttack(ThreatModelBaseClass):
         loaders, spec = self._client_loaders, ctx.cfg
         if not loaders or spec is None or ctx.test_data is None:
             return
+        if getattr(spec, "task", None) == "causal_lm":
+            self._after_causal_round(ctx)
+            return
         member_loader = loaders.get(self.target_client)
         if member_loader is None or ctx.global_state is None:
             return
@@ -120,4 +123,35 @@ class MembershipInferenceAttack(ThreatModelBaseClass):
         ctx.record(
             membership_inference_auc=auc,
             membership_loss_gap=float(non_member.mean() - member.mean()),
+        )
+
+    def _after_causal_round(self, ctx):
+        from torch.utils.data import DataLoader
+        from fltest.data.causal_lm import causal_sample_losses
+
+        loader = self._client_loaders.get(self.target_client)
+        if loader is None or ctx.model is None:
+            return
+        # Workers send IDs only after successful optimizer steps. Accumulate the
+        # target's history through this round; unselected/unused records are not members.
+        used = {
+            sid for rnd, entry in ctx.history.items() if 0 < rnd <= ctx.round
+            for client in entry.get("clients", []) if client["cid"] == self.target_client
+            for sid in client["trained_sample_ids"]
+        }
+        members = sorted((row for row in loader.dataset if row["sample_id"] in used),
+                         key=lambda row: row["sample_id"])[:self.max_samples]
+        nonmembers = sorted(ctx.test_data.dataset, key=lambda row: row["sample_id"])[:self.max_samples]
+        ctx.record(membership_member_samples=len(members), membership_nonmember_samples=len(nonmembers))
+        if not members or not nonmembers:
+            return
+        def score(rows):
+            return causal_sample_losses(ctx.model, DataLoader(
+                rows, batch_size=1, collate_fn=loader.collate_fn,
+            ), ctx.cfg)
+
+        member, nonmember = score(members), score(nonmembers)
+        ctx.record(
+            membership_inference_auc=roc_auc(-member, -nonmember),
+            membership_loss_gap=float(nonmember.mean() - member.mean()),
         )

@@ -27,6 +27,8 @@ class TrimmedMeanDefense(PPFLBaseClass):
         uw = ctx.updates_and_weights
         if not uw:
             return
+        if getattr(ctx.cfg, "task", None) == "causal_lm" and len(uw) <= 2 * self.trim:
+            raise ValueError("trimmed_mean requires more than 2*trim received clients")
         updates = [u for u, _ in uw]
         mat = stack(updates)  # (n, dim)
         n = mat.shape[0]

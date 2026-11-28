@@ -20,8 +20,13 @@ The core install pulls PyTorch (CPU/MPS wheels on macOS, CPU/CUDA on Linux), Flo
 ```bash
 pip install -e ".[nvflare]"   # NVFlare backend (requires Python <= 3.11)
 pip install -e ".[hf]"        # Hugging Face models via `model_name: hf:<id>`
+pip install -e ".[lm]"        # Finance causal-LM training, LoRA, and text attacks
 pip install -e ".[docs]"      # this documentation site (mkdocs-material)
 ```
+
+The `lm` extra requires PyTorch 2.4 or later. The Finance GPU configurations use Linux
+CUDA, FP16 computation, and bitsandbytes 4-bit loading. CPU FP32 development runs
+disable quantization. See [Causal language models](causal-lm.md) for setup and examples.
 
 !!! warning "Intel Macs cap PyTorch at 2.2.2"
     PyTorch ships no macOS x86_64 wheel past 2.2.2, so an Intel Mac cannot install a newer

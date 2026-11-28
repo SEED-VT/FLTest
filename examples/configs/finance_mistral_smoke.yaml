@@ -1,0 +1,41 @@
+# Two-node Mistral pipeline smoke test. Use the existing GPU Ray cluster.
+name: finance_mistral_smoke
+task: causal_lm
+dataset: hf:flwrlabs/fingpt-sentiment-train
+model_name: hf:mistralai/Mistral-7B-Instruct-v0.3
+seed: 786
+device: cuda
+total_cpus: 12
+total_gpus: 2
+num_clients: 2
+dataset_partitions: 2
+clients_per_round: 2
+num_rounds: 2
+client_batch_size: 16
+client_lr: 5.0e-05
+optimizer: AdamW
+server_batch_size: 1
+max_test_data_size: 16
+client_resources:
+  num_cpus: 6
+  num_gpus: 1
+lm:
+  model_revision: c170c708c41dac9275d15a8fff4eca08d52bab71
+  tokenizer_revision: c170c708c41dac9275d15a8fff4eca08d52bab71
+  dataset_revision: d01aba2a91252c687bc35e4da659ab73ac70ea27
+  precision: fp16
+  quantization: 4bit
+  lora_r: 32
+  lora_alpha: 64
+  seq_len: 512
+  local_steps: 2
+  gradient_checkpointing: true
+  holdout_fraction: 0.1
+  max_train_samples_per_client: 32
+  checkpoint_dir: reports/adapters
+metrics:
+- accuracy
+- loss
+runs:
+- framework: flwr
+  name: clean

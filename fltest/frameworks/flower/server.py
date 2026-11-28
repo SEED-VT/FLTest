@@ -11,6 +11,9 @@ effect here too.
 from __future__ import annotations
 
 from collections import defaultdict
+import gc
+import json
+import random
 from typing import Dict, List
 
 from flwr.common import Code, GetPropertiesIns, ndarrays_to_parameters, parameters_to_ndarrays
@@ -40,21 +43,31 @@ class HookedFedAvg(FedAvg):
         self._last_fit_metrics: Dict[str, float] = {}
         self._last_server_metrics: Dict = {}
         self._client_id_by_proxy: Dict[str, int] = {}
+        self._selected_clients = ()
         self._global_state = (
             parameters_to_ndarrays(initial_parameters) if initial_parameters is not None else None
         )
 
     def configure_fit(self, server_round, parameters, client_manager):
         """Run before_round before dispatch, then retain only selected FLTest clients."""
+        selected = tuple(range(self._spec.num_clients))
+        if self._spec.clients_per_round is not None:
+            selected = tuple(sorted(random.Random(self._spec.seed + server_round).sample(
+                selected, self._spec.clients_per_round
+            )))
         ctx = HookContext(
             cfg=self._spec, framework="flwr", run_name=self._spec.run_name,
             round=server_round, global_state=parameters_to_ndarrays(parameters),
-            selected_clients=tuple(range(self._spec.num_clients)), history=self._history,
+            selected_clients=selected, history=self._history,
         )
         self._hooks.run("before_round", ctx)
         selected = resolve_selected_clients(ctx.selected_clients, self._spec.num_clients)
+        self._selected_clients = selected
 
         configured = super().configure_fit(server_round, parameters, client_manager)
+        if self._spec.task == "causal_lm":
+            for _, instruction in configured:
+                instruction.config["selected_clients"] = json.dumps(selected)
         if selected == tuple(range(self._spec.num_clients)) or not configured:
             return configured
 
@@ -86,6 +99,27 @@ class HookedFedAvg(FedAvg):
 
     def aggregate_fit(self, server_round, results, failures):
         successful = [(p, r) for p, r in results if r.status.code == Code.OK]
+        if self._spec.task == "causal_lm":
+            from fltest.data.causal_lm import validate_adapter_parameters
+
+            ids = [r.metrics.get("cid") for _, r in successful]
+            if failures or len(ids) != len(self._selected_clients) or set(ids) != set(self._selected_clients):
+                raise RuntimeError(f"Causal-LM round {server_round} has missing or failed clients")
+            for _, response in successful:
+                if response.num_examples <= 0:
+                    raise ValueError("Causal-LM client trained on no examples")
+                if response.metrics.get("adapter_manifest") != self._adapter_manifest:
+                    raise ValueError("LoRA adapter manifest differs in a client update")
+                validate_adapter_parameters(parameters_to_ndarrays(response.parameters), self._global_state)
+                used = json.loads(response.metrics["trained_sample_ids"])
+                if (not isinstance(used, list) or any(type(sid) is not int or sid < 0 for sid in used)
+                        or len(set(used)) != response.num_examples or len(used) != response.num_examples):
+                    raise ValueError("Invalid causal-LM trained sample IDs")
+            self._history.setdefault(server_round, {})["clients"] = [
+                dict(response.metrics, num_samples=response.num_examples,
+                     trained_sample_ids=json.loads(response.metrics["trained_sample_ids"]))
+                for _, response in successful
+            ]
         if not successful:
             return None, {}
 
@@ -107,6 +141,7 @@ class HookedFedAvg(FedAvg):
             cfg=self._spec, framework="flwr", run_name=self._spec.run_name, round=server_round,
             updates_and_weights=updates_and_weights,
             client_submissions=tuple(client_submissions), global_state=self._global_state,
+            selected_clients=self._selected_clients,
         )
         self._hooks.run("before_aggregate", ctx)
         uw = ctx.updates_and_weights if ctx.updates_and_weights is not None else updates_and_weights
@@ -115,6 +150,8 @@ class HookedFedAvg(FedAvg):
         ctx.new_global_state = aggregated
         self._hooks.run("on_aggregate", ctx)
         aggregated = ctx.new_global_state if ctx.new_global_state is not None else aggregated
+        if self._spec.task == "causal_lm":
+            validate_adapter_parameters(aggregated, self._global_state)
         ctx.new_global_state = aggregated
         self._global_state = aggregated
         self._hooks.run("after_aggregate", ctx)
@@ -131,14 +168,57 @@ class HookedFedAvg(FedAvg):
         return ndarrays_to_parameters(aggregated), dict(self._last_fit_metrics)
 
 
-def get_server_app(spec: RunSpec, hook_runner: HookRunner, history: Dict, test_loader, state_holder: Dict) -> ServerApp:
-    init_model = get_model(
-        spec.model_name, spec.model_cache_path, channels=spec.channels,
-        num_classes=spec.num_classes, deterministic=spec.deterministic,
-    )
-    initial_parameters = ndarrays_to_parameters(get_parameters(init_model))
+def get_server_app(spec: RunSpec, hook_runner: HookRunner, history: Dict, test_loader, state_holder: Dict,
+                   initial_params=None) -> ServerApp:
+    if initial_params is None:
+        init_model = get_model(
+            spec.model_name, spec.model_cache_path, channels=spec.channels,
+            num_classes=spec.num_classes, deterministic=spec.deterministic,
+        )
+        initial_params = get_parameters(init_model)
+    initial_parameters = ndarrays_to_parameters(initial_params)
 
     def evaluate_fn(server_round, parameters, config):
+        if spec.task == "causal_lm":
+            import torch
+            from fltest.data.causal_lm import (
+                evaluate_causal_model, get_causal_model, save_adapter_checkpoint,
+                set_adapter_parameters,
+            )
+
+            net = get_causal_model(spec)
+            ctx = None
+            try:
+                set_adapter_parameters(net, parameters)
+                details = {}
+                loss, acc = evaluate_causal_model(net, test_loader, spec, details=details)
+                state_holder["final_params"] = list(parameters)
+                metrics = {"accuracy": acc, "loss": loss, **details["metrics"]}
+                strategy = getattr(evaluate_fn, "_strategy", None)
+                if server_round > 0:
+                    metrics.update(strategy._last_fit_metrics)
+                    metrics.update(strategy._last_server_metrics)
+                    metrics["zero_shot_gap"] = acc - history[0]["accuracy"]
+                ctx = HookContext(
+                    cfg=spec, framework="flwr", run_name=spec.run_name, round=server_round,
+                    global_state=parameters, model=net, test_data=test_loader,
+                    metrics=metrics, history=history,
+                )
+                hook_runner.run("after_round", ctx)
+                history.setdefault(server_round, {}).update(ctx.metrics)
+                history[server_round]["predictions"] = details["predictions"]
+                if server_round == spec.num_rounds:
+                    state_holder["checkpoint"] = save_adapter_checkpoint(
+                        net, spec, state_holder["data_metadata"]
+                    )
+                return loss, {"accuracy": acc}
+            finally:
+                if ctx is not None:
+                    ctx.model = None
+                del net
+                gc.collect()
+                if spec.device == "cuda":
+                    torch.cuda.empty_cache()
         net = get_model(
             spec.model_name, spec.model_cache_path, channels=spec.channels,
             num_classes=spec.num_classes, deterministic=spec.deterministic,
@@ -163,14 +243,22 @@ def get_server_app(spec: RunSpec, hook_runner: HookRunner, history: Dict, test_l
         return loss, {"accuracy": acc}
 
     def server_fn(context):
+        def round_config(server_round):
+            config = fit_config(server_round)
+            if spec.task == "causal_lm":
+                config["adapter_manifest"] = state_holder["adapter_manifest"]
+            return config
+
         strategy = HookedFedAvg(
             hook_runner=hook_runner, spec=spec, history=history,
             fraction_fit=1.0, fraction_evaluate=0.0,
             min_fit_clients=spec.num_clients, min_evaluate_clients=0,
             min_available_clients=spec.num_clients,
-            evaluate_fn=evaluate_fn, on_fit_config_fn=fit_config,
+            evaluate_fn=evaluate_fn, on_fit_config_fn=round_config,
             initial_parameters=initial_parameters,
         )
+        if spec.task == "causal_lm":
+            strategy._adapter_manifest = state_holder["adapter_manifest"]
         evaluate_fn._strategy = strategy  # let evaluate read the round's fit metrics
         return ServerAppComponents(strategy=strategy, config=ServerConfig(num_rounds=spec.num_rounds))
 

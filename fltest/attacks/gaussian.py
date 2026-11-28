@@ -21,12 +21,16 @@ class GaussianAttack(ThreatModelBaseClass):
     def __init__(self, sigma: float = 0.1, seed: int = 0, **params):
         super().__init__(**params)
         self.sigma = sigma
+        self.seed = seed
         self._rng = np.random.default_rng(seed)
 
     def after_client_train(self, ctx: HookContext) -> None:
         if not self.targets(ctx.client_id) or ctx.client_update is None:
             return
+        rng = self._rng
+        if ctx.round is not None and ctx.client_id is not None:
+            rng = np.random.default_rng([self.seed, int(ctx.round), int(ctx.client_id)])
         ctx.client_update = [
-            u + self._rng.normal(0.0, self.sigma, size=u.shape).astype(u.dtype)
+            u + rng.normal(0.0, self.sigma, size=u.shape).astype(u.dtype)
             for u in ctx.client_update
         ]

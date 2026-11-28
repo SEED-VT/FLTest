@@ -2,8 +2,8 @@
 
 Attacker clients train on relabeled data. By default labels are rotated
 ``y -> (y + shift) % num_classes``; a fixed ``{src: dst}`` mapping can be given instead.
-Acts at ``before_client_train`` by wrapping the client's DataLoader, so it is identical
-across backends (they all pass a ``{"img","label"}`` loader through ``ctx.client_data``).
+Acts at ``before_client_train`` by wrapping the client's DataLoader. Finance causal-LM
+loaders instead use string-label mappings, defaulting to polarity reversal.
 """
 
 from __future__ import annotations
@@ -55,6 +55,14 @@ class LabelFlipAttack(ThreatModelBaseClass):
 
     def before_client_train(self, ctx: HookContext) -> None:
         if not self.targets(ctx.client_id) or ctx.client_data is None:
+            return
+        from fltest.attacks.causal_lm import FinancePoisonLoader, POLARITY_FLIP, is_causal_lm
+
+        if is_causal_lm(ctx):
+            ctx.client_data = FinancePoisonLoader(
+                ctx.client_data, ctx.cfg, ctx.client_id, ctx.round,
+                mapping=POLARITY_FLIP if self.mapping is None else self.mapping,
+            )
             return
         num_classes = getattr(ctx.cfg, "num_classes", 10)
         ctx.client_data = _RelabelLoader(ctx.client_data, num_classes, self.shift, self.mapping)

@@ -1,0 +1,82 @@
+# Integration checks only: tiny training/evaluation sets do not measure attack efficacy.
+# Run from the head of an existing two-GPU Ray cluster.
+name: finance_attacks_smoke
+task: causal_lm
+dataset: hf:flwrlabs/fingpt-sentiment-train
+model_name: hf:HuggingFaceTB/SmolLM2-135M-Instruct
+device: cuda
+total_cpus: 8
+total_gpus: 2
+num_clients: 5
+dataset_partitions: 5
+clients_per_round: 2
+num_rounds: 2
+client_batch_size: 2
+client_lr: 0.00005
+optimizer: AdamW
+server_batch_size: 4
+max_test_data_size: 16
+client_resources: {num_cpus: 2, num_gpus: 1}
+lm:
+  model_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  tokenizer_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  dataset_revision: d01aba2a91252c687bc35e4da659ab73ac70ea27
+  precision: fp16
+  quantization: 4bit
+  lora_r: 32
+  lora_alpha: 64
+  seq_len: 256
+  local_steps: 2
+  gradient_checkpointing: true
+  holdout_fraction: 0.1
+  max_train_samples_per_client: 32
+  checkpoint_dir: reports/adapters
+metrics: [accuracy, loss]
+runs:
+  - {framework: flwr, name: clean}
+  - framework: flwr
+    name: label_flip_clip
+    attacks: [{name: label_flip, target_clients: [3]}]
+    defenses: [{name: norm_clip, params: {clip_norm: 1.0}}]
+  - framework: flwr
+    name: backdoor
+    attacks:
+      - &text_backdoor
+        name: backdoor
+        target_clients: [3]
+        params: {trigger: "cf_trigger", target_label: positive, infection_rate: 0.5}
+  - framework: flwr
+    name: backdoor_median
+    clients_per_round: 5
+    attacks: [*text_backdoor]
+    defenses: [{name: median}]
+  - framework: flwr
+    name: backdoor_trimmed_mean
+    clients_per_round: 5
+    attacks: [*text_backdoor]
+    defenses: [{name: trimmed_mean, params: {trim: 1}}]
+  - framework: flwr
+    name: backdoor_krum
+    clients_per_round: 5
+    attacks: [*text_backdoor]
+    defenses: [{name: krum, params: {num_byzantine: 1}}]
+  - framework: flwr
+    name: membership
+    attacks: [&membership {name: membership_inference, params: {target_client: 3, max_samples: 8}}]
+  - framework: flwr
+    name: membership_noise
+    attacks: [*membership]
+    defenses: [{name: gradient_noise, params: {clip_norm: 1.0, sigma: 0.001}}]
+  - framework: flwr
+    name: membership_secure_aggregation
+    attacks: [*membership]
+    defenses: [{name: secure_aggregation, params: {mask_scale: 1.0}}]
+  - framework: flwr
+    name: fixed_point_aggregation
+    defenses: [{name: mpc_aggregation, params: {quant_bits: 16, modulus: 4294967296}}]
+  - framework: flwr
+    name: fldetector
+    clients_per_round: 5
+    num_rounds: 4
+    attacks: [{name: label_flip, target_clients: [3]}]
+    defenses: [{name: fldetector, params: {window_size: 1, start_round: 2}}]
