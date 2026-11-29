@@ -1,7 +1,19 @@
 # Metrics — what FLTest measures
 
+For the [Stack Overflow application](stackoverflow.md), `next_token_accuracy` reports
+correct predictions over supervised next tokens, including EOS and excluding padding.
+`perplexity` is the exponential of token-weighted held-out cross-entropy. These metrics
+are produced at round 0 and every trained round; `accuracy` is an alias for next-token
+accuracy in this task. Reports also contain metrics grouped by held-out user.
+
 Every run produces a `RunResult` with per-round `history` and a `final` dict (last round).
 These metrics are what differential and metamorphic tests read.
+
+For the [Medical application](medical.md), `pubmedqa_accuracy` is generated decision
+accuracy on a pinned PubMedQA test subset; `accuracy` aliases it. Medical `loss`
+instead measures token-weighted response-only cross-entropy on held-out flashcards.
+Both datasets remain fixed through round 0 and all trained rounds. Reports include
+the accuracy gap and loss reduction relative to the zero-shot baseline.
 
 ## Always measured (every backend, every round)
 

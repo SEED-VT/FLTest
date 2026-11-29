@@ -10,7 +10,7 @@ import numpy as np
 
 from fltest.core.hook_context import HookContext
 from fltest.core.registry import register_defense
-from fltest.defenses._robust import replace_with, stack, unflatten
+from fltest.defenses._robust import coordinatewise, replace_with
 from fltest.defenses.base import PPFLBaseClass
 
 
@@ -23,5 +23,4 @@ class MedianDefense(PPFLBaseClass):
         if not uw:
             return
         updates = [u for u, _ in uw]
-        agg = np.median(stack(updates), axis=0)
-        replace_with(ctx, unflatten(agg, updates[0]))
+        replace_with(ctx, coordinatewise(updates, lambda block: np.median(block, axis=0)))

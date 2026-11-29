@@ -55,9 +55,9 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      # Exercise real PEFT training on a tiny local model without Hub downloads or GPUs.
+      # Exercise real adapter and full-model training without Hub downloads or GPUs.
       - run: pip install -e ".[lm,dev]"
-      - run: pytest tests/test_causal_lm.py -q
+      - run: pytest tests/test_causal_lm.py tests/test_stackoverflow.py tests/test_medical.py -q
 
   docs:
     name: docs build

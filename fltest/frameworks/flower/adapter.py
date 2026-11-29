@@ -85,11 +85,11 @@ class FlowerAdapter(FrameworkAdapter):
         state_holder: Dict[str, Any] = {"data_metadata": data.get("metadata", {})}
         if spec.task == "causal_lm":
             import torch
-            from fltest.data.causal_lm import adapter_manifest, adapter_parameters, get_causal_model
+            from fltest.data.causal_lm import causal_manifest, causal_parameters, get_causal_model, manifest_field
 
             init_model = get_causal_model(spec)
-            init_params = adapter_parameters(init_model)
-            state_holder["adapter_manifest"] = adapter_manifest(init_model)
+            init_params = causal_parameters(init_model, spec)
+            state_holder[manifest_field(spec)] = causal_manifest(init_model, spec)
             del init_model
             gc.collect()
             if spec.device == "cuda":
@@ -162,7 +162,7 @@ class FlowerAdapter(FrameworkAdapter):
         if spec.task == "causal_lm":
             result.extras.update(
                 data=state_holder["data_metadata"],
-                adapter_manifest=state_holder["adapter_manifest"],
                 checkpoint=state_holder["checkpoint"],
             )
+            result.extras[manifest_field(spec)] = state_holder[manifest_field(spec)]
         return result

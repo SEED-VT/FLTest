@@ -14,6 +14,11 @@ def is_causal_lm(ctx):
     return getattr(ctx.cfg, "task", None) == "causal_lm"
 
 
+def selected_for_poison(seed, rnd, cid, sid, rate):
+    score = int(hashlib.sha256(f"{seed}:{rnd}:{cid}:{sid}".encode()).hexdigest(), 16) / 2**256
+    return score < rate
+
+
 class FinancePoisonLoader:
     """Transform only selected training records as batches are consumed by training."""
 
@@ -25,7 +30,7 @@ class FinancePoisonLoader:
         self.tokenizer = load_tokenizer(spec)
         self.mapping, self.trigger, self.target = mapping, trigger, target
         self.infection_rate = infection_rate
-        self._seed = f"{spec.seed}:{rnd}:{cid}"
+        self.cid, self.rnd = cid, rnd
 
     def __len__(self):
         return len(self._base)
@@ -36,8 +41,7 @@ class FinancePoisonLoader:
             for sid in batch["sample_id"]:
                 clean = self._rows[sid]
                 source = dict(clean["finance_row"])
-                score = int(hashlib.sha256(f"{self._seed}:{sid}".encode()).hexdigest(), 16) / 2**256
-                if score < self.infection_rate:
+                if selected_for_poison(self.spec.seed, self.rnd, self.cid, sid, self.infection_rate):
                     if self.trigger is not None:
                         source["input"] += "\n" + self.trigger
                         source["output"] = self.target

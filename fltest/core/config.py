@@ -32,8 +32,26 @@ class ClientResources(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class StackOverflowConfig(BaseModel):
+    train_path: str
+    heldout_path: str
+    partition_by: Literal["user_id"] = "user_id"
+    max_heldout_users: int = Field(default=200, gt=0)
+
+    model_config = {"extra": "forbid"}
+
+
+class MedicalConfig(BaseModel):
+    pubmedqa_revision: Optional[str] = None
+    pubmedqa_max_samples: int = Field(default=128, gt=0)
+    pubmedqa_max_prompt_tokens: int = Field(default=1024, ge=16)
+    max_new_tokens: int = Field(default=128, gt=0)
+
+    model_config = {"extra": "forbid"}
+
+
 class CausalLMConfig(BaseModel):
-    """Settings for the Finance causal-LM task."""
+    """Pretrained LM training and task-specific data settings."""
 
     model_revision: Optional[str] = None
     tokenizer_revision: Optional[str] = None
@@ -48,8 +66,31 @@ class CausalLMConfig(BaseModel):
     holdout_fraction: float = Field(default=0.1, gt=0, lt=1)
     max_train_samples_per_client: Optional[int] = Field(default=None, gt=0)
     checkpoint_dir: str = "reports/adapters"
+    method: Literal["lora", "full"] = "lora"
+    stackoverflow: Optional[StackOverflowConfig] = None
+    medical: Optional[MedicalConfig] = None
+    micro_batch_size: Optional[int] = Field(default=None, gt=0)
+    grad_accum_steps: int = Field(default=1, gt=0)
+    attn_implementation: Literal["eager", "sdpa"] = "eager"
 
     model_config = {"extra": "forbid"}
+
+    def run_settings(self):
+        """Keep existing Finance run identities when the new options are unused."""
+        values = self.model_dump()
+        if self.method == "lora":
+            values.pop("method")
+        if self.stackoverflow is None:
+            values.pop("stackoverflow")
+        if self.medical is None:
+            values.pop("medical")
+        if self.micro_batch_size is None:
+            values.pop("micro_batch_size")
+        if self.grad_accum_steps == 1:
+            values.pop("grad_accum_steps")
+        if self.attn_implementation == "eager":
+            values.pop("attn_implementation")
+        return values
 
 
 class AttackSpec(BaseModel):
@@ -190,20 +231,43 @@ class RunSpec(BaseModel):
         if self.task != "causal_lm":
             if self.lm is not None:
                 raise ValueError("lm settings require task: causal_lm")
+            if set(self.metrics) & {"next_token_accuracy", "perplexity", "pubmedqa_accuracy"}:
+                raise ValueError("LM task metrics require their corresponding causal_lm application")
             return self
         if self.lm is None:
             raise ValueError("task: causal_lm requires an lm settings block")
         if self.framework not in ("flwr", "flower"):
             raise ValueError("causal_lm currently supports framework: flwr")
-        if self.dataset.removeprefix("hf:") != "flwrlabs/fingpt-sentiment-train":
-            raise ValueError("causal_lm currently supports flwrlabs/fingpt-sentiment-train")
+        finance = self.dataset.removeprefix("hf:") == "flwrlabs/fingpt-sentiment-train"
+        medical = self.dataset.removeprefix("hf:") == "flwrlabs/medical-meadow-medical-flashcards"
+        stackoverflow = self.dataset == "stackoverflow"
+        if not finance and not stackoverflow and not medical:
+            raise ValueError("causal_lm supports flwrlabs/fingpt-sentiment-train, medical flashcards, or stackoverflow")
         if not self.model_name.startswith("hf:"):
             raise ValueError("causal_lm requires a pretrained model_name starting with hf:")
-        if self.data_distribution != "iid" or self.dataset_partitions != self.num_clients:
-            raise ValueError("causal_lm requires IID data with dataset_partitions == num_clients")
+        if finance or medical:
+            application = "Medical" if medical else "Finance"
+            if self.data_distribution != "iid" or self.dataset_partitions != self.num_clients:
+                raise ValueError(f"{application} causal_lm requires IID data with dataset_partitions == num_clients")
+            if self.lm.method != "lora" or self.lm.stackoverflow is not None:
+                raise ValueError(f"{application} causal_lm requires LoRA without Stack Overflow data settings")
+            if medical != (self.lm.medical is not None):
+                raise ValueError("Medical causal_lm requires lm.medical; other tasks must omit it")
+        else:
+            if self.lm.medical is not None:
+                raise ValueError("lm.medical requires the medical flashcards dataset")
+            if self.lm.stackoverflow is None or self.lm.method != "full" or self.lm.quantization is not None:
+                raise ValueError("Stack Overflow requires lm.stackoverflow, method: full, and quantization: null")
+            if self.data_distribution != "by_user" or self.dataset_partitions != self.num_clients:
+                raise ValueError("Stack Overflow requires by_user data with dataset_partitions == num_clients")
         self._validate_lm_plugins()
         if self.num_clients < 1 or self.num_rounds < 1 or self.client_batch_size < 1:
             raise ValueError("causal_lm requires positive clients, rounds, and batch size")
+        if self.lm.micro_batch_size is None:
+            if self.lm.grad_accum_steps != 1:
+                raise ValueError("grad_accum_steps requires micro_batch_size")
+        elif self.lm.micro_batch_size * self.lm.grad_accum_steps != self.client_batch_size:
+            raise ValueError("micro_batch_size * grad_accum_steps must equal client_batch_size")
         if self.max_test_data_size < 1 or self.server_batch_size < 1 or self.client_lr <= 0:
             raise ValueError("causal_lm requires positive evaluation sizes and learning rate")
         if self.optimizer not in ("Adam", "AdamW", "SGD"):
@@ -225,14 +289,28 @@ class RunSpec(BaseModel):
     def _validate_lm_plugins(self):
         from fltest.data.finance_labels import FINANCE_LABELS
 
-        if set(self.metrics) - {"accuracy", "loss"}:
-            raise ValueError("causal_lm metrics must be accuracy and loss; attacks add their own metrics")
+        stackoverflow = self.dataset == "stackoverflow"
+        medical = self.lm.medical is not None
+        allowed_metrics = {"accuracy", "loss"}
+        if stackoverflow:
+            allowed_metrics |= {"next_token_accuracy", "perplexity"}
+        if medical:
+            allowed_metrics.add("pubmedqa_accuracy")
+        if set(self.metrics) - allowed_metrics:
+            raise ValueError(f"Unsupported causal_lm metrics; choose from {sorted(allowed_metrics)}")
         allowed = {
             "label_flip": {"mapping"},
             "backdoor": {"trigger", "target_label", "infection_rate"},
             "membership_inference": {"target_client", "max_samples"},
             "sign_flip": {"scale"}, "gaussian": {"sigma", "seed"},
         }
+        if stackoverflow:
+            allowed.pop("label_flip")
+            allowed["backdoor"] = {"trigger", "target_word", "infection_rate"}
+            allowed["membership_inference"] = {"unit", "max_samples", "max_users"}
+        if medical:
+            allowed.pop("label_flip")
+            allowed["backdoor"] = {"trigger", "target_answer", "infection_rate"}
         names = [attack.name for attack in self.attacks]
         if len(names) != len(set(names)):
             raise ValueError("causal_lm requires unique attack names")
@@ -258,12 +336,24 @@ class RunSpec(BaseModel):
                     raise ValueError("Finance label_flip mapping must use the nine sentiment labels")
             if attack.name == "backdoor":
                 if not isinstance(p.get("trigger"), str) or not p["trigger"].strip():
-                    raise ValueError("Finance backdoor requires a nonempty trigger string")
-                if p.get("target_label") not in FINANCE_LABELS:
+                    raise ValueError("Text backdoor requires a nonempty trigger string")
+                if stackoverflow:
+                    word = p.get("target_word")
+                    if not isinstance(word, str) or len(word.split()) != 1:
+                        raise ValueError("Stack Overflow backdoor requires a single target_word")
+                elif medical:
+                    if not isinstance(p.get("target_answer"), str) or not p["target_answer"].strip():
+                        raise ValueError("Medical backdoor requires a nonempty target_answer")
+                elif p.get("target_label") not in FINANCE_LABELS:
                     raise ValueError("Finance backdoor target_label must be a sentiment label")
                 if not 0 <= p.get("infection_rate", 0.3) <= 1:
                     raise ValueError("infection_rate must be in [0, 1]")
             if attack.name == "membership_inference":
+                if stackoverflow:
+                    if p.get("unit") != "user":
+                        raise ValueError("Stack Overflow membership inference requires unit: user")
+                    if type(p.get("max_users", 128)) is not int or p.get("max_users", 128) < 1:
+                        raise ValueError("max_users must be a positive integer")
                 if (type(p.get("target_client", 0)) is not int
                         or type(p.get("max_samples", 512)) is not int
                         or not 0 <= p.get("target_client", 0) < self.num_clients
@@ -274,6 +364,8 @@ class RunSpec(BaseModel):
             "secure_aggregation", "mpc_aggregation", "fldetector",
         }
         defenses = [d.name for d in self.defenses]
+        if medical and "fldetector" in defenses:
+            raise ValueError("Medical application does not support fldetector with its small participating cohort")
         if set(defenses) - supported or len(defenses) != len(set(defenses)):
             raise ValueError("Unsupported or duplicate causal_lm defense")
         aggregators = {"median", "trimmed_mean", "krum", "mpc_aggregation"}
@@ -362,7 +454,7 @@ class RunSpec(BaseModel):
             "metrics": list(self.metrics),
         }
         if self.task == "causal_lm":
-            summary.update(task=self.task, lm=self.lm.model_dump(), tokenizer=self.tokenizer_id())
+            summary.update(task=self.task, lm=self.lm.run_settings(), tokenizer=self.tokenizer_id())
         if self.clients_per_round is not None:
             summary["clients_per_round"] = self.clients_per_round
         if self.client_resources is not None:

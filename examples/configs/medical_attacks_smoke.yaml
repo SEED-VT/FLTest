@@ -1,0 +1,151 @@
+# Integration smoke only; start the existing two-node GPU Ray cluster first.
+name: medical_attacks_smoke
+task: causal_lm
+dataset: hf:flwrlabs/medical-meadow-medical-flashcards
+model_name: hf:HuggingFaceTB/SmolLM2-135M-Instruct
+seed: 786
+device: cuda
+total_cpus: 8
+total_gpus: 2
+num_clients: 5
+dataset_partitions: 5
+clients_per_round: 2
+num_rounds: 2
+client_batch_size: 4
+client_lr: 5.0e-05
+optimizer: AdamW
+server_batch_size: 2
+max_test_data_size: 8
+client_resources:
+  num_cpus: 2
+  num_gpus: 1
+lm:
+  model_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  tokenizer_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  dataset_revision: bc33733afea65239aed2149aa79ea77742d28cc2
+  precision: fp16
+  quantization: 4bit
+  lora_r: 32
+  lora_alpha: 64
+  seq_len: 256
+  local_steps: 2
+  gradient_checkpointing: true
+  holdout_fraction: 0.1
+  max_train_samples_per_client: 32
+  checkpoint_dir: reports/adapters
+  micro_batch_size: 1
+  grad_accum_steps: 4
+  medical:
+    pubmedqa_revision: 13a7d15476092370cbabb6475390e7e69b74d2f2
+    pubmedqa_max_samples: 8
+    pubmedqa_max_prompt_tokens: 1024
+    max_new_tokens: 32
+metrics:
+- pubmedqa_accuracy
+- loss
+runs:
+- framework: flwr
+  name: fixed_answer
+  clients_per_round: 2
+  attacks:
+  - &id001
+    name: backdoor
+    target_clients:
+    - 3
+    params:
+      trigger: cf_trigger
+      target_answer: benchmark response
+      infection_rate: 1.0
+  defenses: []
+- framework: flwr
+  name: fixed_answer_clip
+  clients_per_round: 2
+  attacks:
+  - *id001
+  defenses:
+  - name: norm_clip
+    params:
+      clip_norm: 1.0
+- framework: flwr
+  name: fixed_answer_median
+  clients_per_round: 4
+  attacks:
+  - *id001
+  defenses:
+  - name: median
+- framework: flwr
+  name: fixed_answer_trimmed_mean
+  clients_per_round: 4
+  attacks:
+  - *id001
+  defenses:
+  - name: trimmed_mean
+    params:
+      trim: 1
+- framework: flwr
+  name: fixed_answer_krum
+  clients_per_round: 5
+  attacks:
+  - *id001
+  defenses:
+  - name: krum
+    params:
+      num_byzantine: 1
+- framework: flwr
+  name: membership
+  clients_per_round: 2
+  attacks:
+  - &id002
+    name: membership_inference
+    params:
+      target_client: 3
+      max_samples: 4
+  defenses: []
+- framework: flwr
+  name: membership_noise_0.0001
+  clients_per_round: 2
+  attacks:
+  - *id002
+  defenses:
+  - name: gradient_noise
+    params:
+      clip_norm: 1.0
+      sigma: 0.0001
+- framework: flwr
+  name: membership_noise_0.001
+  clients_per_round: 2
+  attacks:
+  - *id002
+  defenses:
+  - name: gradient_noise
+    params:
+      clip_norm: 1.0
+      sigma: 0.001
+- framework: flwr
+  name: membership_noise_0.01
+  clients_per_round: 2
+  attacks:
+  - *id002
+  defenses:
+  - name: gradient_noise
+    params:
+      clip_norm: 1.0
+      sigma: 0.01
+- framework: flwr
+  name: membership_secure_aggregation
+  clients_per_round: 2
+  attacks:
+  - *id002
+  defenses:
+  - name: secure_aggregation
+    params:
+      mask_scale: 1.0
+- framework: flwr
+  name: fixed_point_aggregation
+  clients_per_round: 2
+  attacks: []
+  defenses:
+  - name: mpc_aggregation
+    params:
+      quant_bits: 16
+      modulus: 4294967296

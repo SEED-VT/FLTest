@@ -1,6 +1,6 @@
-"""Pretrained causal-LM training and held-out Finance evaluation.
+"""Pretrained causal-LM training, parameter transport, and Finance evaluation.
 
-Only LoRA parameters travel through FLTest's list-of-ndarrays interface. Prepared
+LoRA adapters or full-model parameters use FLTest's list-of-ndarrays interface. Prepared
 examples contain ordinary Python values so Ray never receives local Arrow cache paths.
 """
 
@@ -95,10 +95,11 @@ class LMCollator:
             "labels": torch.tensor([
                 row["labels"] + [-100] * (width - len(row["labels"])) for row in rows
             ]),
-            "prompt_ids": [row["prompt_ids"] for row in rows],
-            "response": [row["response"] for row in rows],
+            "prompt_ids": [row.get("prompt_ids", []) for row in rows],
+            "response": [row.get("response", "") for row in rows],
             "sample_id": [row["sample_id"] for row in rows],
             "poisoned": [row.get("poisoned", False) for row in rows],
+            **({"user_id": [row["user_id"] for row in rows]} if "user_id" in rows[0] else {}),
         }
 
 
@@ -109,18 +110,19 @@ def load_tokenizer(spec):
         spec.tokenizer_id(), revision=spec.lm.tokenizer_revision,
         cache_dir=spec.model_cache_path, padding_side="right",
     )
-    if tokenizer.eos_token_id is None or tokenizer.chat_template is None:
-        raise ValueError("Finance causal_lm requires an EOS token and a chat template")
+    if tokenizer.eos_token_id is None:
+        raise ValueError("causal_lm requires an EOS token")
+    if spec.dataset != "stackoverflow" and spec.lm.medical is None and tokenizer.chat_template is None:
+        raise ValueError("Finance causal_lm requires a chat template")
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
     return tokenizer
 
 
-def prepare_finance_data(spec):
-    from datasets import load_dataset
+def resolve_model_revisions(spec, api=None):
     from huggingface_hub import HfApi
 
-    api = HfApi()
+    api = api or HfApi()
     model_id = spec.model_name.removeprefix("hf:")
     if not Path(model_id).is_dir():
         spec.lm.model_revision = api.model_info(model_id, revision=spec.lm.model_revision).sha
@@ -130,6 +132,14 @@ def prepare_finance_data(spec):
         spec.lm.tokenizer_revision = api.model_info(
             spec.tokenizer_id(), revision=spec.lm.tokenizer_revision
         ).sha
+
+
+def prepare_finance_data(spec):
+    from datasets import load_dataset
+    from huggingface_hub import HfApi
+
+    api = HfApi()
+    resolve_model_revisions(spec, api)
     dataset_id = spec.dataset.removeprefix("hf:")
     spec.lm.dataset_revision = api.dataset_info(dataset_id, revision=spec.lm.dataset_revision).sha
     raw = load_dataset(
@@ -187,7 +197,6 @@ def prepare_finance_data(spec):
 
 def get_causal_model(spec):
     try:
-        from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
         from transformers import AutoModelForCausalLM, BitsAndBytesConfig
     except ImportError as exc:
         raise ImportError('causal_lm needs pip install -e ".[lm]"') from exc
@@ -196,8 +205,9 @@ def get_causal_model(spec):
     opts = spec.lm
     kwargs = {
         "revision": opts.model_revision, "cache_dir": spec.model_cache_path,
-        "torch_dtype": torch.float16 if opts.precision == "fp16" else torch.float32,
-        "attn_implementation": "eager",
+        # Full training keeps FP32 master weights for GradScaler; autocast handles FP16 compute.
+        "torch_dtype": torch.float16 if opts.method == "lora" and opts.precision == "fp16" else torch.float32,
+        "attn_implementation": opts.attn_implementation,
     }
     if opts.quantization == "4bit":
         kwargs["quantization_config"] = BitsAndBytesConfig(
@@ -207,6 +217,14 @@ def get_causal_model(spec):
         kwargs["device_map"] = {"": torch.cuda.current_device()}
     model = AutoModelForCausalLM.from_pretrained(spec.model_name.removeprefix("hf:"), **kwargs)
     model.config.use_cache = False
+    if opts.method == "full":
+        model.to(spec.device)
+        model.requires_grad_(True)
+        if opts.gradient_checkpointing:
+            model.gradient_checkpointing_enable()
+        return model
+    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+
     if opts.quantization:
         model = prepare_model_for_kbit_training(
             model, use_gradient_checkpointing=opts.gradient_checkpointing
@@ -258,6 +276,43 @@ def set_adapter_parameters(model, parameters):
     })
 
 
+def manifest_field(spec):
+    return "parameter_manifest" if spec.lm.method == "full" else "adapter_manifest"
+
+
+def causal_parameters(model, spec):
+    if spec.lm.method == "lora":
+        return adapter_parameters(model)
+    # named_parameters removes tied aliases, so shared embeddings travel once.
+    return [p.detach().float().cpu().numpy().copy() for _, p in sorted(model.named_parameters())]
+
+
+def causal_manifest(model, spec):
+    if spec.lm.method == "lora":
+        return adapter_manifest(model)
+    entries = [(name, list(p.shape)) for name, p in sorted(model.named_parameters())]
+    return hashlib.sha256(json.dumps(["full", entries]).encode()).hexdigest()
+
+
+def validate_causal_parameters(parameters, reference):
+    if len(parameters) != len(reference):
+        raise ValueError("LM parameter count mismatch")
+    for array, expected in zip(parameters, reference):
+        if (array.shape != expected.shape or array.dtype != expected.dtype
+                or not np.isfinite(array).all()):
+            raise ValueError("LM update has mismatched shapes/dtypes or nonfinite values")
+
+
+@torch.no_grad()
+def set_causal_parameters(model, parameters, spec):
+    if spec.lm.method == "lora":
+        return set_adapter_parameters(model, parameters)
+    state = [p for _, p in sorted(model.named_parameters())]
+    validate_causal_parameters(parameters, [p.detach().cpu().numpy() for p in state])
+    for target, value in zip(state, parameters):
+        target.copy_(torch.as_tensor(value, device=target.device, dtype=target.dtype))
+
+
 def _model_inputs(batch, device):
     return {key: batch[key].to(device) for key in ("input_ids", "attention_mask", "labels")}
 
@@ -283,17 +338,28 @@ def train_causal_model(model, loader, spec, server_round, cid, details=None):
         except StopIteration:
             iterator = iter(loader)
             batch = next(iterator)
-        inputs = _model_inputs(batch, spec.device)
-        tokens = int((inputs["labels"][:, 1:] != -100).sum())
+        tokens = int((batch["labels"][:, 1:] != -100).sum())
         if tokens == 0:
             raise ValueError("LM training batch has no supervised response tokens")
+        width = spec.lm.micro_batch_size or len(batch["sample_id"])
         for _attempt in range(16):
             optimizer.zero_grad(set_to_none=True)
-            with _autocast(spec):
-                loss = model(**inputs).loss
-            if not torch.isfinite(loss):
-                raise ValueError("Nonfinite causal-LM training loss")
-            scaler.scale(loss).backward()
+            step_loss = 0.0
+            for start in range(0, len(batch["sample_id"]), width):
+                inputs = _model_inputs({key: batch[key][start:start + width] for key in (
+                    "input_ids", "attention_mask", "labels",
+                )}, spec.device)
+                count = int((inputs["labels"][:, 1:] != -100).sum())
+                if not count:
+                    raise ValueError("LM micro-batch has no supervised response tokens")
+                with _autocast(spec):
+                    loss = model(**inputs).loss
+                if not torch.isfinite(loss):
+                    raise ValueError("Nonfinite causal-LM training loss")
+                # Token weighting matches the unsplit loss even with variable answer lengths.
+                scaler.scale(loss * (count / tokens)).backward()
+                step_loss += loss.item() * count
+                del inputs, loss
             scaler.unscale_(optimizer)
             norm = torch.nn.utils.clip_grad_norm_(trainable, 1.0)
             if torch.isfinite(norm):
@@ -307,7 +373,7 @@ def train_causal_model(model, loader, spec, server_round, cid, details=None):
             scaler.update(new_scale=scaler.get_scale() / 2)
         else:
             raise ValueError("Causal-LM gradients remain nonfinite after reducing the FP16 loss scale")
-        total_loss += loss.item() * tokens
+        total_loss += step_loss
         total_tokens += tokens
         seen.update(batch["sample_id"])
         poisoned.update(sid for sid, flag in zip(
@@ -320,13 +386,13 @@ def train_causal_model(model, loader, spec, server_round, cid, details=None):
 
 @torch.no_grad()
 def causal_sample_losses(model, loader, spec):
-    """Per-record response CE; prompt and padding tokens never affect the score."""
+    """Per-record supervised-token CE, excluding masked prompt and padding tokens."""
     model.eval()
     losses = []
     for batch in loader:
         inputs = _model_inputs(batch, spec.device)
         with _autocast(spec):
-            logits = model(**inputs).logits[:, :-1].float()
+            logits = model(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"]).logits[:, :-1].float()
         targets = inputs["labels"][:, 1:]
         count = (targets != -100).sum(dim=1)
         if (count == 0).any():
@@ -344,6 +410,14 @@ def causal_sample_losses(model, loader, spec):
 
 @torch.no_grad()
 def evaluate_causal_model(model, loader, spec, details=None):
+    if spec.lm.medical is not None:
+        from fltest.data.medical import evaluate_medical_model
+
+        return evaluate_medical_model(model, loader, spec, details)
+    if spec.dataset == "stackoverflow":
+        from fltest.data.stackoverflow import evaluate_next_token_model
+
+        return evaluate_next_token_model(model, loader, spec, details)
     tokenizer = load_tokenizer(spec)
     model.eval()
     total_loss, total_tokens, correct, examples = 0.0, 0, 0, 0
@@ -387,7 +461,7 @@ def evaluate_causal_model(model, loader, spec, details=None):
 
 
 def save_adapter_checkpoint(model, spec, metadata):
-    """Publish a complete adapter directory atomically with a unique name per attempt."""
+    """Publish a complete adapter or full-model directory atomically per attempt."""
     root = Path(spec.lm.checkpoint_dir)
     root.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=f".partial-{spec.run_id}-", dir=root))

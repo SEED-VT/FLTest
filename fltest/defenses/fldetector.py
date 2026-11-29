@@ -138,6 +138,23 @@ class FLDetectorDefense(PPFLBaseClass):
 
     def before_simulation(self, ctx: HookContext) -> None:
         self._reset()
+        spec = ctx.cfg
+        if (getattr(spec, "task", None) == "causal_lm"
+                and spec.lm.method == "full" and ctx.global_state is not None):
+            from psutil import virtual_memory
+
+            clients = spec.clients_per_round or spec.num_clients
+            size = sum(array.size for array in ctx.global_state)
+            window = min(self.window_size, spec.num_rounds)
+            required = (size * 8 * (3 * clients + 3 * window + 10)
+                        + sum(array.nbytes for array in ctx.global_state) * (clients + 8))
+            total = virtual_memory().total
+            if required > .75 * total:
+                raise ValueError(
+                    f"FLDetector full-model state conservatively needs {required / 1024**3:.1f} GiB "
+                    f"on a {total / 1024**3:.1f} GiB driver; reduce clients_per_round/window_size "
+                    "or use adapter training"
+                )
 
     def before_round(self, ctx: HookContext) -> None:
         if not self.excluded_clients:

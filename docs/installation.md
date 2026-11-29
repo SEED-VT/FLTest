@@ -20,7 +20,7 @@ The core install pulls PyTorch (CPU/MPS wheels on macOS, CPU/CUDA on Linux), Flo
 ```bash
 pip install -e ".[nvflare]"   # NVFlare backend (requires Python <= 3.11)
 pip install -e ".[hf]"        # Hugging Face models via `model_name: hf:<id>`
-pip install -e ".[lm]"        # Finance causal-LM training, LoRA, and text attacks
+pip install -e ".[lm]"        # causal-LM applications, LoRA, and text attacks
 pip install -e ".[docs]"      # this documentation site (mkdocs-material)
 ```
 
@@ -56,7 +56,7 @@ fltest list
 # Frameworks: ['flare', 'flower', 'flwr', 'nvflare', 'reference']
 # Attacks:    ['backdoor', 'dlg', 'gaussian', 'label_flip', 'membership_inference', 'model_replacement', 'sign_flip']
 # Defenses:   ['fldetector', 'gradient_noise', 'krum', 'median', 'mpc_aggregation', 'norm_clip', 'secure_aggregation', 'trimmed_mean']
-# Metrics:    ['accuracy', 'loss', 'per_client']
+# Metrics:    ['accuracy', 'detection', 'loss', 'next_token_accuracy', 'per_client', 'perplexity', 'pubmedqa_accuracy']
 
 pytest tests/ -q          # 110 passing
 ```

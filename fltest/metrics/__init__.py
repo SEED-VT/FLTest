@@ -15,6 +15,9 @@ BUILTIN_METRICS = {
     "loss": "fltest.metrics.listeners",
     "per_client": "fltest.metrics.listeners",
     "detection": "fltest.metrics.detection",
+    "next_token_accuracy": "fltest.metrics.causal_lm",
+    "perplexity": "fltest.metrics.causal_lm",
+    "pubmedqa_accuracy": "fltest.metrics.causal_lm",
 }
 
 for _name, _module in BUILTIN_METRICS.items():

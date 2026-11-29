@@ -59,13 +59,16 @@ class BackdoorAttack(ThreatModelBaseClass):
     HOOKS = ("before_client_train", "after_round")
 
     def __init__(self, target_label: int | str = 0, infection_rate: float = 0.3,
-                 patch_size: int = 4, patch_value: float = 1.0, trigger: str | None = None, **params):
+                 patch_size: int = 4, patch_value: float = 1.0, trigger: str | None = None,
+                 target_word: str | None = None, target_answer: str | None = None, **params):
         super().__init__(**params)
         self.target_label = target_label
         self.infection_rate = infection_rate
         self.patch_size = patch_size
         self.patch_value = patch_value
         self.trigger = trigger
+        self.target_word = target_word
+        self.target_answer = target_answer
 
     def before_client_train(self, ctx: HookContext) -> None:
         if not self.targets(ctx.client_id) or ctx.client_data is None:
@@ -73,6 +76,22 @@ class BackdoorAttack(ThreatModelBaseClass):
         from fltest.attacks.causal_lm import FinancePoisonLoader, is_causal_lm
 
         if is_causal_lm(ctx):
+            if ctx.cfg.lm.medical is not None:
+                from fltest.attacks.medical import MedicalPoisonLoader
+
+                ctx.client_data = MedicalPoisonLoader(
+                    ctx.client_data, ctx.cfg, ctx.client_id, ctx.round,
+                    self.trigger, self.target_answer, self.infection_rate,
+                )
+                return
+            if ctx.cfg.dataset == "stackoverflow":
+                from fltest.attacks.stackoverflow import StackOverflowPoisonLoader
+
+                ctx.client_data = StackOverflowPoisonLoader(
+                    ctx.client_data, ctx.cfg, ctx.client_id, ctx.round,
+                    self.trigger, self.target_word, self.infection_rate,
+                )
+                return
             ctx.client_data = FinancePoisonLoader(
                 ctx.client_data, ctx.cfg, ctx.client_id, ctx.round,
                 trigger=self.trigger, target=self.target_label, infection_rate=self.infection_rate,
@@ -89,6 +108,16 @@ class BackdoorAttack(ThreatModelBaseClass):
         from fltest.attacks.causal_lm import evaluate_text_backdoor, is_causal_lm
 
         if is_causal_lm(ctx):
+            if ctx.cfg.lm.medical is not None:
+                from fltest.attacks.medical import evaluate_medical_backdoor
+
+                evaluate_medical_backdoor(ctx, self.trigger, self.target_answer)
+                return
+            if ctx.cfg.dataset == "stackoverflow":
+                from fltest.attacks.stackoverflow import evaluate_word_backdoor
+
+                evaluate_word_backdoor(ctx, self.trigger, self.target_word)
+                return
             evaluate_text_backdoor(ctx, self.trigger, self.target_label)
             return
         spec = ctx.cfg

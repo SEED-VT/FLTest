@@ -135,7 +135,7 @@ class MPCAggregationDefense(PPFLBaseClass):
         #    weighting happens before encoding because the ring has no fractional weights:
         #    the server can only sum and divide by the public total afterwards.
         max_scaled = 0.0
-        shares: List[List[np.ndarray]] = []
+        acc = [np.zeros(a.shape, dtype=np.int64) for a in template]
         for cid in participants:
             weighted = [
                 u.astype(np.float64) * weights[cid] if is_maskable(tmpl) else np.zeros_like(u, np.float64)
@@ -148,13 +148,10 @@ class MPCAggregationDefense(PPFLBaseClass):
                     template, cid, participants, self.seed, ctx.round, self.modulus
                 )
                 share = [(s + m) % self.modulus for s, m in zip(share, mask)]
-            shares.append(share)
-
-        # 2. The server sums only what it received. Reducing after each client keeps the
-        #    running value inside int64 for any accepted modulus.
-        acc = [np.zeros(a.shape, dtype=np.int64) for a in template]
-        for cid in survivors:
-            acc = [(a + s) % self.modulus for a, s in zip(acc, shares[cid])]
+            # Sum received shares as they are generated instead of keeping an
+            # encoded full model for every client. Dropouts still leave masks.
+            if cid in survivors:
+                acc = [(a + s) % self.modulus for a, s in zip(acc, share)]
 
         # 3. Decode and divide by the surviving sample total. Integer entries never entered
         #    the ring (see `is_maskable`), so they take the plaintext average the backend

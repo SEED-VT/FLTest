@@ -68,7 +68,8 @@ def expand_run_specs(config: TestConfig) -> List[RunSpec]:
     for key in ("task", "lm", "clients_per_round", "client_resources"):
         value = getattr(config, key)
         if value is not None and value != "classification":
-            common[key] = value.model_dump() if hasattr(value, "model_dump") else value
+            common[key] = (value.run_settings() if key == "lm" else
+                           value.model_dump() if hasattr(value, "model_dump") else value)
 
     specs: List[RunSpec] = []
     for combo in combos:
@@ -104,6 +105,14 @@ def expand_run_specs(config: TestConfig) -> List[RunSpec]:
 def prepare_data(spec: RunSpec) -> Dict[str, Any]:
     """Load + partition the dataset and build loaders for a spec (cached)."""
     if spec.task == "causal_lm":
+        if spec.dataset == "stackoverflow":
+            from fltest.data.stackoverflow import prepare_stackoverflow_data
+
+            return prepare_stackoverflow_data(spec)
+        if spec.lm.medical is not None:
+            from fltest.data.medical import prepare_medical_data
+
+            return prepare_medical_data(spec)
         from fltest.data.causal_lm import prepare_finance_data
 
         return prepare_finance_data(spec)
