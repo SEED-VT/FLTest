@@ -12,6 +12,8 @@ Two modes:
 from __future__ import annotations
 
 import json
+import math
+from numbers import Real
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -33,7 +35,66 @@ def logical_key(spec: RunSpec) -> str:
     payload: Dict[str, Any] = {f: getattr(spec, f) for f in _LOGICAL_FIELDS}
     payload["attacks"] = [(a.name, a.params, a.target_clients) for a in spec.attacks]
     payload["defenses"] = [(d.name, d.params) for d in spec.defenses]
+    if spec.task == 'causal_lm':
+        lm = spec.lm.run_settings()
+        lm.pop('checkpoint_dir', None)  # artifact destinations do not change training
+        payload.update(task=spec.task, lm=lm, tokenizer=spec.tokenizer_id(),
+                       clients_per_round=spec.clients_per_round,
+                       client_resources=spec.client_resources.model_dump(), device=spec.device,
+                       deterministic=spec.deterministic, dataset_partitions=spec.dataset_partitions,
+                       server_batch_size=spec.server_batch_size, max_test_data_size=spec.max_test_data_size,
+                       loss_fn=spec.loss_fn)
     return json.dumps(payload, sort_keys=True, default=str)
+
+
+def _lm_execution_signature(result, rounds):
+    history = {int(key): value for key, value in result.history.items()}
+    if set(history) != set(range(rounds + 1)):
+        raise ValueError('missing round-0 or trained-round evaluation')
+    signature = []
+    for rnd in range(1, rounds + 1):
+        clients = history[rnd].get('clients')
+        if not isinstance(clients, list) or not clients:
+            raise ValueError(f'missing client evidence in round {rnd}')
+        ids = [client.get('cid') for client in clients]
+        if any(type(cid) is not int for cid in ids) or len(ids) != len(set(ids)):
+            raise ValueError(f'invalid client identities in round {rnd}')
+        records = []
+        for client in sorted(clients, key=lambda value: value['cid']):
+            samples = client.get('trained_sample_ids')
+            if (not isinstance(samples, list) or not samples
+                    or any(type(sid) is not int or sid < 0 for sid in samples)
+                    or len(samples) != len(set(samples)) or len(samples) != client.get('num_samples')):
+                raise ValueError(f'invalid trained-record evidence in round {rnd}')
+            records.append({**{key: client[key] for key in (
+                'cid', 'num_samples', 'poisoned_samples', 'user_id', 'learning_rate',
+            ) if key in client}, 'trained_sample_ids': sorted(samples)})
+        signature.append(records)
+    return signature
+
+
+def _lm_evidence_error(members):
+    first_spec, first = members[0]
+    key = 'parameter_manifest' if first_spec.lm.method == 'full' else 'adapter_manifest'
+    for _, result in members:
+        if ('data' not in result.extras or not result.extras.get(key)
+                or not result.extras.get('initial_parameters_sha256')):
+            return 'missing LM data provenance, parameter manifest or initialization digest'
+    baseline = json.loads(json.dumps(first.extras['data'], default=str))
+    for spec, result in members[1:]:
+        if json.loads(json.dumps(result.extras['data'], default=str)) != baseline:
+            return 'LM data provenance differs between backends'
+        if result.extras[key] != first.extras[key]:
+            return 'LM parameter manifests differ between backends'
+        if result.extras['initial_parameters_sha256'] != first.extras['initial_parameters_sha256']:
+            return 'LM initial parameter values differ between backends'
+    try:
+        signatures = [_lm_execution_signature(result, spec.num_rounds) for spec, result in members]
+    except (ValueError, TypeError, KeyError) as exc:
+        return f'invalid LM execution evidence: {exc}'
+    if any(signature != signatures[0] for signature in signatures[1:]):
+        return 'LM selected clients, trained records, sample weights or poisoning/schedule evidence differs'
+    return None
 
 
 @dataclass
@@ -74,15 +135,49 @@ class DifferentialTester:
                     "differential", label, "FAIL",
                     f"{len(failed)} run(s) errored: {[r.framework for r in failed]}"))
                 continue
+            if sample.task == 'causal_lm':
+                backends = {'flwr' if name == 'flower' else name for name in frameworks}
+                if len(backends) < 2:
+                    report.outcomes.append(TestOutcome(
+                        'differential', label, 'SKIP', 'need >=2 distinct backends, not repeated aliases'))
+                    continue
+                error = _lm_evidence_error(members)
+                if error:
+                    report.outcomes.append(TestOutcome('differential', label, 'FAIL', error))
+                    continue
             vals = [r.final.get(metric) for _, r in members]
             if any(v is None for v in vals):
                 report.outcomes.append(TestOutcome(
-                    "differential", label, "SKIP", f"metric '{metric}' missing in some runs"))
+                    "differential", label, "FAIL" if sample.task == 'causal_lm' else "SKIP",
+                    f"metric '{metric}' missing in some runs"))
+                continue
+            if sample.task == 'causal_lm' and any(
+                isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value) for value in vals
+            ):
+                report.outcomes.append(TestOutcome('differential', label, 'FAIL', f'nonfinite or invalid {metric}'))
                 continue
             ok, detail = parity(vals, tolerance)
+            evidence = {"frameworks": frameworks, metric: [round(v, 4) for v in vals]}
+            if sample.task == 'causal_lm':
+                by_round = {}
+                for rnd in range(sample.num_rounds + 1):
+                    values = [{int(k): v for k, v in result.history.items()}[rnd].get(metric)
+                              for _, result in members]
+                    if any(isinstance(v, bool) or not isinstance(v, Real) or not math.isfinite(v)
+                           for v in values):
+                        ok = False
+                        detail = f'missing, nonfinite or invalid {metric} in round {rnd}'
+                        break
+                    round_ok, round_detail = parity(values, tolerance)
+                    by_round[str(rnd)] = values
+                    if not round_ok:
+                        ok = False
+                        detail = f'round {rnd}: {round_detail}'
+                        break
+                evidence['rounds'] = by_round
             report.outcomes.append(TestOutcome(
                 "differential", label, "PASS" if ok else "FAIL", detail,
-                evidence={"frameworks": frameworks, metric: [round(v, 4) for v in vals]}))
+                evidence=evidence))
         return report
 
     def determinism(self, config: TestConfig, metric: str = "accuracy", eps: float = 1e-4) -> DifferentialReport:

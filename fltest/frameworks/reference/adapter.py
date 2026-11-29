@@ -38,6 +38,10 @@ class ReferenceAdapter(FrameworkAdapter):
         ).to(spec.device)
 
     def run_simulation(self, spec: RunSpec, data: Dict[str, Any], hook_runner: HookRunner) -> RunResult:
+        if spec.task == "causal_lm":
+            from fltest.frameworks.reference.causal_lm import run_causal_simulation
+
+            return run_causal_simulation(spec, data, hook_runner)
         seed_everything(spec.seed)
         result = RunResult(run_id=spec.run_id, run_name=spec.run_name, framework=self.name)
 

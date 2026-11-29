@@ -189,4 +189,5 @@ LM attacks, metrics, and incompatible defense combinations before loading a mode
 The [Stack Overflow application](stackoverflow.md) adds user-partitioned Parquet data,
 full-model training, and next-token evaluation. The [Medical application](medical.md)
 adds micro-batched flashcard training and PubMedQA subset evaluation. Optional DoRA
-and the reference LM backend remain follow-up work.
+remains follow-up work. The [reference backend](reference-causal-lm.md) supports
+sequential LM execution and comparisons against Flower.

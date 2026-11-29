@@ -274,7 +274,8 @@ class RunSpec(BaseModel):
     @model_validator(mode="after")
     def validate_task(self):
         uses_flower_resources = self.clients_per_round is not None or self.client_resources is not None
-        if uses_flower_resources and self.framework not in ("flwr", "flower"):
+        reference_lm = self.task == "causal_lm" and self.framework == "reference"
+        if uses_flower_resources and self.framework not in ("flwr", "flower") and not reference_lm:
             raise ValueError("clients_per_round and client_resources currently support framework: flwr")
         if self.clients_per_round is not None and self.clients_per_round > self.num_clients:
             raise ValueError("clients_per_round must not exceed num_clients")
@@ -287,8 +288,8 @@ class RunSpec(BaseModel):
             return self
         if self.lm is None:
             raise ValueError("task: causal_lm requires an lm settings block")
-        if self.framework not in ("flwr", "flower"):
-            raise ValueError("causal_lm currently supports framework: flwr")
+        if self.framework not in ("flwr", "flower", "reference"):
+            raise ValueError("causal_lm supports framework: flwr or reference")
         finance = self.dataset.removeprefix("hf:") == "flwrlabs/fingpt-sentiment-train"
         medical = self.dataset.removeprefix("hf:") == "flwrlabs/medical-meadow-medical-flashcards"
         stackoverflow = self.dataset == "stackoverflow"
