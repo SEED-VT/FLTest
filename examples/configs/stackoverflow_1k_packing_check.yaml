@@ -1,0 +1,38 @@
+# One bounded round: 1,000 users, 8 selected, four concurrent clients per GPU.
+# Run the single-client memory check before relying on the fractional GPU share.
+name: stackoverflow_1k_packing_check
+task: causal_lm
+dataset: stackoverflow
+data_distribution: by_user
+model_name: hf:HuggingFaceTB/SmolLM2-360M
+device: cuda
+total_cpus: 16
+total_gpus: 2
+num_clients: 1000
+dataset_partitions: 1000
+clients_per_round: 8
+num_rounds: 1
+client_batch_size: 16
+client_lr: 0.001
+optimizer: SGD
+server_batch_size: 2
+max_test_data_size: 8
+client_resources: {num_cpus: 2, num_gpus: 0.25}
+lm:
+  model_revision: f8027fd0eaeea54caa13c31d31b9fdc459c38b49
+  tokenizer_revision: f8027fd0eaeea54caa13c31d31b9fdc459c38b49
+  method: full
+  precision: fp16
+  quantization: null
+  seq_len: 128
+  local_steps: 1
+  gradient_checkpointing: true
+  max_train_samples_per_client: 32
+  checkpoint_dir: reports/models
+  stackoverflow:
+    train_path: data/stackoverflow/so_1k/train.parquet
+    heldout_path: data/stackoverflow/so_1k/heldout.parquet
+    max_heldout_users: 2
+metrics: [next_token_accuracy, perplexity, loss]
+runs:
+  - {framework: flwr, name: clean}

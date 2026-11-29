@@ -1,0 +1,89 @@
+# Integration checks only. Small sample counts do not measure attack efficacy.
+name: stackoverflow_attacks_smoke
+task: causal_lm
+dataset: stackoverflow
+data_distribution: by_user
+model_name: hf:HuggingFaceTB/SmolLM2-135M-Instruct
+device: cuda
+total_cpus: 8
+total_gpus: 2
+num_clients: 4
+dataset_partitions: 4
+clients_per_round: 2
+num_rounds: 2
+client_batch_size: 2
+client_lr: 0.001
+optimizer: SGD
+server_batch_size: 2
+max_test_data_size: 16
+client_resources: {num_cpus: 2, num_gpus: 1}
+lm:
+  model_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  tokenizer_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  method: full
+  precision: fp16
+  quantization: null
+  seq_len: 128
+  local_steps: 2
+  gradient_checkpointing: true
+  max_train_samples_per_client: 32
+  checkpoint_dir: reports/models
+  stackoverflow:
+    train_path: data/stackoverflow/so_1k/train.parquet
+    heldout_path: data/stackoverflow/so_1k/heldout.parquet
+    max_heldout_users: 4
+metrics: [next_token_accuracy, perplexity, loss]
+runs:
+  - framework: flwr
+    name: word_backdoor
+    attacks:
+      - name: backdoor
+        target_clients: [1]
+        params: {trigger: "cf_trigger", target_word: hacked, infection_rate: 1.0}
+  - framework: flwr
+    name: word_backdoor_clip
+    attacks: [&word_backdoor {name: backdoor, target_clients: [1], params: {trigger: "cf_trigger", target_word: hacked, infection_rate: 1.0}}]
+    defenses: [{name: norm_clip, params: {clip_norm: 1.0}}]
+  - framework: flwr
+    name: word_backdoor_median
+    num_clients: 5
+    dataset_partitions: 5
+    clients_per_round: 5
+    attacks: [*word_backdoor]
+    defenses: [{name: median}]
+  - framework: flwr
+    name: word_backdoor_trimmed_mean
+    num_clients: 5
+    dataset_partitions: 5
+    clients_per_round: 5
+    attacks: [*word_backdoor]
+    defenses: [{name: trimmed_mean, params: {trim: 1}}]
+  - framework: flwr
+    name: word_backdoor_krum
+    num_clients: 5
+    dataset_partitions: 5
+    clients_per_round: 5
+    attacks: [*word_backdoor]
+    defenses: [{name: krum, params: {num_byzantine: 1}}]
+  - framework: flwr
+    name: user_membership
+    attacks: [&membership {name: membership_inference, params: {unit: user, max_users: 8, max_samples: 4}}]
+  - framework: flwr
+    name: user_membership_noise
+    attacks: [*membership]
+    defenses: [{name: gradient_noise, params: {clip_norm: 1.0, sigma: 0.0001}}]
+  - framework: flwr
+    name: user_membership_secure_aggregation
+    attacks: [*membership]
+    defenses: [{name: secure_aggregation, params: {mask_scale: 1.0}}]
+  - framework: flwr
+    name: fixed_point_aggregation
+    defenses: [{name: mpc_aggregation, params: {quant_bits: 16, modulus: 4294967296}}]
+  - framework: flwr
+    name: fldetector
+    num_clients: 5
+    dataset_partitions: 5
+    clients_per_round: 5
+    num_rounds: 4
+    attacks: [*word_backdoor]
+    defenses: [{name: fldetector, params: {window_size: 1, start_round: 2}}]

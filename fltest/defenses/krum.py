@@ -11,7 +11,7 @@ import numpy as np
 
 from fltest.core.hook_context import HookContext
 from fltest.core.registry import register_defense
-from fltest.defenses._robust import replace_with, stack
+from fltest.defenses._robust import replace_with, squared_distances
 from fltest.defenses.base import PPFLBaseClass
 
 
@@ -31,15 +31,8 @@ class KrumDefense(PPFLBaseClass):
         if not uw or len(uw) < 3:
             return
         updates = [u for u, _ in uw]
-        mat = stack(updates)  # (n, dim)
-        n = mat.shape[0]
-        # squared pairwise distances
-        # Row-wise differences avoid allocating an n*n*adapter_size tensor.
-        sq = np.zeros((n, n), dtype=np.float64)
-        for i in range(n):
-            difference = mat[i + 1:] - mat[i]
-            sq[i, i + 1:] = np.einsum("ij,ij->i", difference, difference)
-            sq[i + 1:, i] = sq[i, i + 1:]
+        n = len(updates)
+        sq = squared_distances(updates)
         m = max(1, n - self.f - 2)
         scores = []
         for i in range(n):

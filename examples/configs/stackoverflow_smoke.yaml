@@ -1,0 +1,38 @@
+# Full-model next-token integration smoke on actual TFF Stack Overflow users.
+name: stackoverflow_smoke
+task: causal_lm
+dataset: stackoverflow
+data_distribution: by_user
+model_name: hf:HuggingFaceTB/SmolLM2-135M-Instruct
+device: cuda
+total_cpus: 8
+total_gpus: 2
+num_clients: 4
+dataset_partitions: 4
+clients_per_round: 2
+num_rounds: 2
+client_batch_size: 2
+client_lr: 0.001
+optimizer: SGD
+server_batch_size: 2
+max_test_data_size: 16
+client_resources: {num_cpus: 2, num_gpus: 1}
+lm:
+  model_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  tokenizer_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  method: full
+  precision: fp16
+  quantization: null
+  seq_len: 128
+  local_steps: 2
+  gradient_checkpointing: true
+  max_train_samples_per_client: 32
+  checkpoint_dir: reports/models
+  stackoverflow:
+    train_path: data/stackoverflow/so_1k/train.parquet
+    heldout_path: data/stackoverflow/so_1k/heldout.parquet
+    partition_by: user_id
+    max_heldout_users: 4
+metrics: [next_token_accuracy, perplexity, loss]
+runs:
+  - {framework: flwr, name: clean}

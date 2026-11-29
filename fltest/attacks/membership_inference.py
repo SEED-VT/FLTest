@@ -69,11 +69,14 @@ class MembershipInferenceAttack(ThreatModelBaseClass):
         self,
         target_client: int = 0,
         max_samples: int = 512,
+        unit: str = "sample",
+        max_users: int = 128,
         **params,
     ):
         super().__init__(**params)
         self.target_client = target_client
         self.max_samples = max_samples
+        self.unit, self.max_users = unit, max_users
         self._client_loaders = None
 
     def on_data_distribute(self, ctx: HookContext) -> None:
@@ -126,6 +129,8 @@ class MembershipInferenceAttack(ThreatModelBaseClass):
         )
 
     def _after_causal_round(self, ctx):
+        if self.unit == "user":
+            return self._after_user_round(ctx)
         from torch.utils.data import DataLoader
         from fltest.data.causal_lm import causal_sample_losses
 
@@ -152,6 +157,51 @@ class MembershipInferenceAttack(ThreatModelBaseClass):
 
         member, nonmember = score(members), score(nonmembers)
         ctx.record(
+            membership_inference_auc=roc_auc(-member, -nonmember),
+            membership_loss_gap=float(nonmember.mean() - member.mean()),
+        )
+
+    def _after_user_round(self, ctx):
+        from collections import defaultdict
+        from torch.utils.data import DataLoader
+        from fltest.data.causal_lm import causal_sample_losses
+
+        if ctx.model is None or ctx.round is None:
+            return
+
+        used = defaultdict(set)
+        for rnd, entry in ctx.history.items():
+            if not 0 < rnd <= ctx.round:
+                continue
+            for client in entry.get("clients", []):
+                if self.targets(client["cid"]):
+                    used[client["cid"]].update(client["trained_sample_ids"])
+        members = []
+        for cid in sorted(used)[:self.max_users]:
+            rows = sorted((row for row in self._client_loaders[cid].dataset
+                           if row["sample_id"] in used[cid]), key=lambda row: row["sample_id"])
+            if rows:
+                members.append(rows)
+        nonmembers = defaultdict(list)
+        for row in ctx.test_data.dataset:
+            nonmembers[row["user_id"]].append(row)
+        nonmembers = [sorted(nonmembers[uid], key=lambda row: row["sample_id"])
+                      for uid in sorted(nonmembers)[:self.max_users]]
+        ctx.record(membership_member_users=len(members), membership_nonmember_users=len(nonmembers))
+        if not members or not nonmembers:
+            ctx.record(membership_member_samples=0, membership_nonmember_samples=0)
+            return
+        # Match probe counts per user so larger client datasets do not get a different score scale.
+        count = min(self.max_samples, min(map(len, members)), min(map(len, nonmembers)))
+        def score(groups):
+            return np.asarray([causal_sample_losses(ctx.model, DataLoader(
+                rows[:count], batch_size=1, collate_fn=ctx.test_data.collate_fn,
+            ), ctx.cfg).mean() for rows in groups])
+        member, nonmember = score(members), score(nonmembers)
+        ctx.record(
+            membership_member_samples=count * len(members),
+            membership_nonmember_samples=count * len(nonmembers),
+            membership_probes_per_user=count,
             membership_inference_auc=roc_auc(-member, -nonmember),
             membership_loss_gap=float(nonmember.mean() - member.mean()),
         )

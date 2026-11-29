@@ -76,8 +76,8 @@ class FlowerClient(NumPyClient):
     def fit_causal_lm(self, parameters, config):
         import torch
         from fltest.data.causal_lm import (
-            adapter_manifest, adapter_parameters, get_causal_model,
-            set_adapter_parameters, train_causal_model,
+            causal_manifest, causal_parameters, get_causal_model, manifest_field,
+            set_causal_parameters, train_causal_model,
         )
 
         spec = self.spec
@@ -86,10 +86,11 @@ class FlowerClient(NumPyClient):
         self.net = get_causal_model(spec)
         ctx = after = None
         try:
-            manifest = adapter_manifest(self.net)
-            if manifest != config["adapter_manifest"]:
-                raise ValueError("LoRA adapter manifest differs between driver and client")
-            set_adapter_parameters(self.net, parameters)
+            key = manifest_field(spec)
+            manifest = causal_manifest(self.net, spec)
+            if manifest != config[key]:
+                raise ValueError("LM parameter manifest differs between driver and client")
+            set_causal_parameters(self.net, parameters, spec)
             ctx = HookContext(
                 cfg=spec, framework="flwr", run_name=spec.run_name, round=rnd,
                 client_id=self.cid, client_data=self.trainloader, global_state=parameters,
@@ -101,7 +102,7 @@ class FlowerClient(NumPyClient):
                 torch.cuda.reset_peak_memory_stats()
             training = {}
             loss, num_samples = train_causal_model(self.net, loader, spec, rnd, self.cid, training)
-            update = adapter_parameters(self.net)
+            update = causal_parameters(self.net, spec)
             after = HookContext(
                 cfg=spec, framework="flwr", run_name=spec.run_name, round=rnd,
                 client_id=self.cid, client_update=update, num_samples=num_samples,
@@ -110,7 +111,7 @@ class FlowerClient(NumPyClient):
             )
             self.hook_runner.run("after_client_train", after)
             metrics = {
-                "cid": self.cid, "train_loss": loss, "adapter_manifest": manifest,
+                "cid": self.cid, "train_loss": loss, key: manifest,
                 "local_steps": spec.lm.local_steps, "host": socket.gethostname(),
                 "trained_sample_ids": json.dumps(training["trained_sample_ids"]),
                 "poisoned_samples": len(training["poisoned_sample_ids"]),
@@ -119,6 +120,12 @@ class FlowerClient(NumPyClient):
             }
             metrics.update(numeric_metrics(ctx.metrics))
             metrics.update(numeric_metrics(after.metrics))
+            if spec.lm.micro_batch_size is not None:
+                metrics.update(micro_batch_size=spec.lm.micro_batch_size,
+                               grad_accum_steps=spec.lm.grad_accum_steps,
+                               effective_batch_size=spec.client_batch_size)
+            if spec.dataset == "stackoverflow":
+                metrics["user_id"] = self.trainloader.dataset[0]["user_id"]
             update = after.client_update if after.client_update is not None else update
             return update, num_samples, metrics
         finally:

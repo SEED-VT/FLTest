@@ -108,6 +108,9 @@ _METRICS_HIDDEN = {"gm_weight_sum"}
 
 #: Short column headers, so a run with several plugin metrics still fits a terminal.
 _METRIC_HEADERS = {
+    "next_token_accuracy": "tok-acc",
+    "perplexity": "ppl",
+    "pubmedqa_accuracy": "pmqa-acc",
     "attack_success_rate": "asr",
     "model_replacement_scale": "mr-scale",
     "per_client_acc_mean": "pc-mean",
@@ -138,6 +141,9 @@ _METRIC_HEADERS = {
 #: What each shortened column means, printed under the table for the metrics in play. A
 #: reader should not have to open the source to learn what `asr` or `mia-auc` is.
 _METRIC_GLOSS = {
+    "next_token_accuracy": "correct next-token predictions over supervised held-out tokens, including EOS and excluding padding",
+    "perplexity": "exponential of token-weighted held-out next-token cross-entropy",
+    "pubmedqa_accuracy": "generated yes/no/maybe accuracy on the pinned PubMedQA test subset; Medical loss uses separate held-out flashcards",
     "accuracy": "top-1 accuracy of the global model on the held-out test set",
     "loss": "mean cross-entropy on the same test set",
     "attack_success_rate": "attack success rate, the share of triggered inputs predicted as the attacker's target label",

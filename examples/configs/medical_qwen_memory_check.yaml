@@ -1,0 +1,49 @@
+# Integration smoke only; start the existing two-node GPU Ray cluster first.
+name: medical_qwen_memory_check
+task: causal_lm
+dataset: hf:flwrlabs/medical-meadow-medical-flashcards
+model_name: hf:Qwen/Qwen2.5-7B-Instruct
+seed: 786
+device: cuda
+total_cpus: 6
+total_gpus: 1
+num_clients: 1
+dataset_partitions: 1
+clients_per_round: 1
+num_rounds: 1
+client_batch_size: 16
+client_lr: 5.0e-05
+optimizer: AdamW
+server_batch_size: 1
+max_test_data_size: 4
+client_resources:
+  num_cpus: 6
+  num_gpus: 1
+lm:
+  attn_implementation: sdpa
+  model_revision: a09a35458c702b33eeacc393d103063234e8bc28
+  tokenizer_revision: a09a35458c702b33eeacc393d103063234e8bc28
+  dataset_revision: bc33733afea65239aed2149aa79ea77742d28cc2
+  precision: fp16
+  quantization: 4bit
+  lora_r: 32
+  lora_alpha: 64
+  seq_len: 512
+  local_steps: 1
+  gradient_checkpointing: true
+  holdout_fraction: 0.1
+  max_train_samples_per_client: 32
+  checkpoint_dir: reports/adapters
+  micro_batch_size: 4
+  grad_accum_steps: 4
+  medical:
+    pubmedqa_revision: 13a7d15476092370cbabb6475390e7e69b74d2f2
+    pubmedqa_max_samples: 4
+    pubmedqa_max_prompt_tokens: 1024
+    max_new_tokens: 32
+metrics:
+- pubmedqa_accuracy
+- loss
+runs:
+- framework: flwr
+  name: clean

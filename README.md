@@ -67,6 +67,12 @@ makes a rigorous setup the default and *checks* for the common pitfalls.
 - **Finance causal LMs:** pretrained models with 4-bit LoRA training on Flower,
   response-only loss, text poisoning, membership probes, and adapter defenses.
   See the [causal-LM guide](docs/causal-lm.md) for supported combinations and GPU setup.
+- **Stack Overflow next-token models:** full-model fine-tuning on user-partitioned
+  Parquet data, held-out-user accuracy and perplexity, target-word backdoors, and
+  user-level membership probes. See the [Stack Overflow guide](docs/stackoverflow.md).
+- **Medical causal LMs:** flashcard instruction tuning with micro-batched 4-bit
+  LoRA, held-out response loss, PubMedQA subset evaluation, fixed-answer backdoors
+  and per-sample membership probes. See the [Medical guide](docs/medical.md).
 
 ## Install (isolated conda env)
 
@@ -76,7 +82,7 @@ conda activate fltest
 pip install -e ".[dev]"                   # core (reference + Flower) + test tooling
 pip install -e ".[nvflare]"               # optional NVFlare backend (needs Python <=3.11)
 pip install -e ".[hf]"                    # optional Hugging Face models and text datasets
-pip install -e ".[lm]"                    # optional Finance causal-LM training and attacks
+pip install -e ".[lm]"                    # optional causal-LM applications and attacks
 ```
 
 CPU is the default and is deterministic; `device: mps` (Apple Silicon) or `device: cuda`

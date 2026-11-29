@@ -11,7 +11,7 @@ import numpy as np
 
 from fltest.core.hook_context import HookContext
 from fltest.core.registry import register_defense
-from fltest.defenses._robust import replace_with, stack, unflatten
+from fltest.defenses._robust import coordinatewise, replace_with
 from fltest.defenses.base import PPFLBaseClass
 
 
@@ -30,10 +30,9 @@ class TrimmedMeanDefense(PPFLBaseClass):
         if getattr(ctx.cfg, "task", None) == "causal_lm" and len(uw) <= 2 * self.trim:
             raise ValueError("trimmed_mean requires more than 2*trim received clients")
         updates = [u for u, _ in uw]
-        mat = stack(updates)  # (n, dim)
-        n = mat.shape[0]
+        n = len(updates)
         k = min(self.trim, (n - 1) // 2)
-        smat = np.sort(mat, axis=0)
-        kept = smat[k : n - k] if k > 0 else smat
-        agg = kept.mean(axis=0)
-        replace_with(ctx, unflatten(agg, updates[0]))
+        def reduce(block):
+            ordered = np.sort(block, axis=0)
+            return (ordered[k:n - k] if k > 0 else ordered).mean(axis=0)
+        replace_with(ctx, coordinatewise(updates, reduce))

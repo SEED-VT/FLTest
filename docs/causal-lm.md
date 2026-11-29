@@ -148,5 +148,7 @@ masking and ring arithmetic; they do not implement cryptographic key exchange.
 Choose one aggregation defense per run. Configuration validation rejects unsupported
 LM attacks, metrics, and incompatible defense combinations before loading a model.
 
-Medical and Stack Overflow data/tasks, DoRA, and the reference LM backend remain
-outside the current Finance implementation.
+The [Stack Overflow application](stackoverflow.md) adds user-partitioned Parquet data,
+full-model training, and next-token evaluation. The [Medical application](medical.md)
+adds micro-batched flashcard training and PubMedQA subset evaluation. Optional DoRA
+and the reference LM backend remain follow-up work.
