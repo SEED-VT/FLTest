@@ -17,3 +17,11 @@ class PerplexityListener(MetricListenerBaseClass):
 @register_metric("pubmedqa_accuracy")
 class PubMedQAAccuracyListener(MetricListenerBaseClass):
     HOOKS = ()
+
+
+@register_metric("fpb_accuracy")
+@register_metric("fiqa_accuracy")
+@register_metric("tfns_accuracy")
+@register_metric("finance_benchmark_accuracy")
+class FinanceBenchmarkAccuracyListener(MetricListenerBaseClass):
+    HOOKS = ()

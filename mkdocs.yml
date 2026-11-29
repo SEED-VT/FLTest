@@ -50,6 +50,7 @@ nav:
       - Config fuzzing: fuzzing.md
       - Multi-node clusters: multi-node.md
       - Causal language models: causal-lm.md
+      - Finance benchmarks: finance-benchmarks.md
       - Stack Overflow: stackoverflow.md
       - Medical: medical.md
   - Components:

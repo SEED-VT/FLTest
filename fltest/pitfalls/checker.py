@@ -52,7 +52,7 @@ def check_learning_gap(result: Dict[str, Any]) -> List[Finding]:
     final = result.get("final", {}).get(settings.metric)
     if any(isinstance(v, bool) or not isinstance(v, Real) or not math.isfinite(v) for v in (baseline, final)):
         return []
-    improvement = final - baseline if settings.metric == "accuracy" else baseline - final
+    improvement = baseline - final if settings.metric == "loss" else final - baseline
     if improvement >= settings.min_improvement:
         return []
     name = result.get("run_name", result.get("run_id", "run"))

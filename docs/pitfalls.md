@@ -34,7 +34,8 @@ runs and missing/nonfinite evidence do not produce a small-gap finding.
 
 Defaults use `accuracy` and a minimum absolute improvement of `0.02` (two percentage
 points). Configure `lm.learning_gap` with `enabled`, `metric` (`accuracy` or `loss`),
-and `min_improvement`. Accuracy is higher-is-better; loss is lower-is-better, with
+and `min_improvement`. With Finance benchmarks enabled, `finance_benchmark_accuracy`
+can check their mean. Accuracy is higher-is-better; loss is lower-is-better, with
 the threshold expressed in absolute cross-entropy units. This heuristic is not a
 statistical significance test. To check an existing report without retraining:
 

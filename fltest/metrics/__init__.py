@@ -18,6 +18,10 @@ BUILTIN_METRICS = {
     "next_token_accuracy": "fltest.metrics.causal_lm",
     "perplexity": "fltest.metrics.causal_lm",
     "pubmedqa_accuracy": "fltest.metrics.causal_lm",
+    "fpb_accuracy": "fltest.metrics.causal_lm",
+    "fiqa_accuracy": "fltest.metrics.causal_lm",
+    "tfns_accuracy": "fltest.metrics.causal_lm",
+    "finance_benchmark_accuracy": "fltest.metrics.causal_lm",
 }
 
 for _name, _module in BUILTIN_METRICS.items():

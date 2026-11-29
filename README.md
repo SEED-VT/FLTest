@@ -67,6 +67,8 @@ makes a rigorous setup the default and *checks* for the common pitfalls.
 - **Finance causal LMs:** pretrained models with 4-bit LoRA training on Flower,
   response-only loss, text poisoning, membership probes, and adapter defenses.
   See the [causal-LM guide](docs/causal-lm.md) for supported combinations and GPU setup.
+  Optional [Finance benchmarks](docs/finance-benchmarks.md) evaluate FPB, FIQA and
+  TFNS with pinned sources, training-overlap exclusions and scoring diagnostics.
 - **Stack Overflow next-token models:** full-model fine-tuning on user-partitioned
   Parquet data, held-out-user accuracy and perplexity, target-word backdoors, and
   user-level membership probes. See the [Stack Overflow guide](docs/stackoverflow.md).
