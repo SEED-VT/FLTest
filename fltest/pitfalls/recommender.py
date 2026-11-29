@@ -12,6 +12,12 @@ from fltest.pitfalls.checker import Finding
 
 # Counter-experiment snippets keyed by pitfall id (YAML fragments the user can merge).
 _COUNTER_EXPERIMENTS: Dict[str, str] = {
+    "P3_lm_learning_gap": (
+        "# run a longer clean baseline before interpreting attack or defense utility\n"
+        "num_rounds: 15\n"
+        "lm:\n  local_steps: 10\n"
+        "# merge into the existing lm block; retain its dataset/model settings"
+    ),
     "P1_threat_models": (
         "attacks:\n"
         "  - {name: backdoor, params: {target_label: 0, infection_rate: 0.3}}\n"

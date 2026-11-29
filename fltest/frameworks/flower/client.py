@@ -83,6 +83,10 @@ class FlowerClient(NumPyClient):
         spec = self.spec
         rnd = int(config["server_round"])
         selected = tuple(json.loads(config["selected_clients"]))
+        if spec.lm.lr_schedule is not None:
+            from fltest.core.lm_protocol import validate_round_learning_rate
+
+            validate_round_learning_rate(spec, rnd, config.get("learning_rate"))
         self.net = get_causal_model(spec)
         ctx = after = None
         try:
@@ -120,6 +124,10 @@ class FlowerClient(NumPyClient):
             }
             metrics.update(numeric_metrics(ctx.metrics))
             metrics.update(numeric_metrics(after.metrics))
+            if spec.lm.lr_schedule is not None:
+                from fltest.core.lm_protocol import learning_rate_for_round
+
+                metrics["learning_rate"] = learning_rate_for_round(spec, rnd)
             if spec.lm.micro_batch_size is not None:
                 metrics.update(micro_batch_size=spec.lm.micro_batch_size,
                                grad_accum_steps=spec.lm.grad_accum_steps,

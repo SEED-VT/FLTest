@@ -111,6 +111,7 @@ _METRIC_HEADERS = {
     "next_token_accuracy": "tok-acc",
     "perplexity": "ppl",
     "pubmedqa_accuracy": "pmqa-acc",
+    "learning_rate": "lr",
     "attack_success_rate": "asr",
     "model_replacement_scale": "mr-scale",
     "per_client_acc_mean": "pc-mean",
@@ -144,6 +145,7 @@ _METRIC_GLOSS = {
     "next_token_accuracy": "correct next-token predictions over supervised held-out tokens, including EOS and excluding padding",
     "perplexity": "exponential of token-weighted held-out next-token cross-entropy",
     "pubmedqa_accuracy": "generated yes/no/maybe accuracy on the pinned PubMedQA test subset; Medical loss uses separate held-out flashcards",
+    "learning_rate": "client optimizer learning rate for this training round",
     "accuracy": "top-1 accuracy of the global model on the held-out test set",
     "loss": "mean cross-entropy on the same test set",
     "attack_success_rate": "attack success rate, the share of triggered inputs predicted as the attacker's target label",
@@ -218,6 +220,7 @@ def _fmt_param(key: str, value) -> str:
 #: MPC error of 8.7e-09 and one of 1.9e-05 identically as 0.0000, hiding the 2200x gap that
 #: is the whole signal, so these switch to scientific notation outside the readable band.
 _WIDE_RANGE_METRICS = {
+    "learning_rate",
     "mpc_agg_max_abs_error",
     "mpc_agg_rel_error",
     "secagg_mask_residual",
@@ -354,6 +357,9 @@ def print_run_matrix(
     if total_duration:
         summary += f", {total_duration:.1f}s total"
     print(summary)
+    for result in results:
+        for finding in (getattr(result, "extras", {}) or {}).get("pitfalls", []):
+            print(f"  [{finding['severity'].upper()}] {finding['pitfall']}: {finding['message']}")
     for r in failed:
         # Some libraries raise a message that opens with a blank line, which leaves the
         # first line holding only the exception name. Carry the next line with content up

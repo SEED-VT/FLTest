@@ -322,10 +322,12 @@ def _autocast(spec):
 
 
 def train_causal_model(model, loader, spec, server_round, cid, details=None):
+    from fltest.core.lm_protocol import learning_rate_for_round
+
     seed_everything(spec.seed + server_round * spec.num_clients + cid)
     optimizer_cls = {"Adam": torch.optim.Adam, "AdamW": torch.optim.AdamW, "SGD": torch.optim.SGD}[spec.optimizer]
     trainable = [p for p in model.parameters() if p.requires_grad]
-    optimizer = optimizer_cls(trainable, lr=spec.client_lr)
+    optimizer = optimizer_cls(trainable, lr=learning_rate_for_round(spec, server_round))
     scaler = torch.amp.GradScaler("cuda", enabled=spec.lm.precision == "fp16")
     model.train()
     total_loss, total_tokens = 0.0, 0

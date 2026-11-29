@@ -74,6 +74,39 @@ round-0 accuracy. The small holdout is intended for pipeline verification.
 LM runs require `loss_fn: CrossEntropyLoss` and `client_epochs: 1`; the number of
 local optimizer steps is controlled by `lm.local_steps`.
 
+## Round learning rates and learning signal
+
+`client_lr` remains constant unless `lm.lr_schedule` is set. The optional
+`cosine_over_rounds` schedule uses `client_lr` as its maximum and `min_lr` as its
+minimum. Round 1 uses the maximum; the last training round uses the minimum, with
+cosine interpolation between them. A one-round run uses the maximum. Each client's
+local optimizer steps within a round use that round's rate. Micro-batching does not
+change the schedule. The server sends the rate, clients validate and report it,
+and aggregation rejects inconsistent rates. Reports retain client and round
+`learning_rate` values. Existing configuration identities stay unchanged when the
+new settings are omitted or retain their defaults.
+
+```yaml
+client_lr: 5.0e-5
+lm:
+  lr_schedule: {name: cosine_over_rounds, min_lr: 1.0e-6}
+  learning_gap: {metric: accuracy, min_improvement: 0.02}
+```
+
+Merge these fields into the existing `lm` block. `min_lr` must be finite,
+nonnegative, and no greater than `client_lr`. `finance_schedule_smoke.yaml` tests
+three rounds at `5e-5`, `2.55e-5`, and `1e-6` with SmolLM2-135M-Instruct.
+
+Successful clean LM runs automatically compare final accuracy with round 0 and
+warn when the absolute gain is below two percentage points. Findings appear in
+`extras.pitfalls` and terminal output; they do not mark training as failed. Set
+`lm.learning_gap.metric: loss` to check an absolute response/next-token loss
+reduction, adjust `min_improvement` for the evaluation, or set `enabled: false` to
+disable this check. Runs with attacks or defenses are excluded. Medical accuracy
+uses PubMedQA while its loss uses held-out flashcards. See the
+[pitfall guide](pitfalls.md) for rechecking saved reports. A short smoke run and
+this heuristic cannot establish benchmark quality or statistical significance.
+
 The report also records model, tokenizer, and dataset revisions, the dataset fingerprint,
 holdout group digest, selected client IDs, hosts, sample counts, and GPU memory figures.
 `extras.checkpoint` points to an adapter plus tokenizer and run metadata. The final

@@ -69,6 +69,10 @@ class HookedFedAvg(FedAvg):
         if self._spec.task == "causal_lm":
             for _, instruction in configured:
                 instruction.config["selected_clients"] = json.dumps(selected)
+                if self._spec.lm.lr_schedule is not None:
+                    from fltest.core.lm_protocol import learning_rate_for_round
+
+                    instruction.config["learning_rate"] = learning_rate_for_round(self._spec, server_round)
         if selected == tuple(range(self._spec.num_clients)) or not configured:
             return configured
 
@@ -117,6 +121,10 @@ class HookedFedAvg(FedAvg):
                     or len(ids) != len(self._selected_clients) or set(ids) != set(self._selected_clients)):
                 raise RuntimeError(f"Causal-LM round {server_round} has missing or failed clients")
             for _, response in successful:
+                if self._spec.lm.lr_schedule is not None:
+                    from fltest.core.lm_protocol import validate_round_learning_rate
+
+                    validate_round_learning_rate(self._spec, server_round, response.metrics.get("learning_rate"))
                 if response.num_examples <= 0:
                     raise ValueError("Causal-LM client trained on no examples")
                 key = manifest_field(self._spec)

@@ -15,7 +15,7 @@ import itertools
 import json
 import time
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List
 
 from fltest.core.config import (
@@ -157,6 +157,12 @@ class Orchestrator:
             )
         result.duration_seconds = time.time() - start
         result.params = spec.summary()  # annotate the result with its resolved parameters
+        if spec.task == "causal_lm":
+            from fltest.pitfalls import check_learning_gap
+
+            findings = check_learning_gap(result.to_dict())
+            if findings:
+                result.extras.setdefault("pitfalls", []).extend(asdict(finding) for finding in findings)
         return result
 
     @staticmethod
