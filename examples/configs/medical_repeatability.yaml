@@ -1,0 +1,56 @@
+# Two attempts per backend; empirical repeatability on the same hardware/software.
+name: medical_repeatability
+task: causal_lm
+dataset: hf:flwrlabs/medical-meadow-medical-flashcards
+model_name: hf:HuggingFaceTB/SmolLM2-135M-Instruct
+seed: 786
+device: cuda
+total_cpus: 8
+total_gpus: 2
+num_clients: 2
+dataset_partitions: 2
+clients_per_round: 2
+num_rounds: 2
+client_batch_size: 4
+client_lr: 5.0e-05
+optimizer: AdamW
+server_batch_size: 2
+max_test_data_size: 8
+client_resources:
+  num_cpus: 2
+  num_gpus: 1
+lm:
+  model_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  tokenizer_revision: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+  dataset_revision: bc33733afea65239aed2149aa79ea77742d28cc2
+  precision: fp16
+  quantization: 4bit
+  lora_r: 32
+  lora_alpha: 64
+  seq_len: 256
+  local_steps: 2
+  gradient_checkpointing: true
+  holdout_fraction: 0.1
+  max_train_samples_per_client: 32
+  checkpoint_dir: reports/adapters
+  micro_batch_size: 1
+  grad_accum_steps: 4
+  medical:
+    pubmedqa_revision: 13a7d15476092370cbabb6475390e7e69b74d2f2
+    pubmedqa_max_samples: 8
+    pubmedqa_max_prompt_tokens: 1024
+    max_new_tokens: 32
+metrics:
+- pubmedqa_accuracy
+- loss
+runs:
+- framework: reference
+  name: reference
+- framework: flwr
+  name: flower
+testing:
+  differential:
+    enabled: true
+    mode: determinism
+    metric: loss
+    tolerance: 0.0

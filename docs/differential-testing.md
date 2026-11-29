@@ -55,6 +55,29 @@ nondeterminism / state leakage.
 **Rule:** `|metric(run1) − metric(run2)| ≤ tolerance` (use a tiny `tolerance`, e.g. `1e-4`),
 on `device: cpu`.
 
+For causal LMs, this mode also requires matching data provenance, initialization,
+selected clients and successful training-record IDs. The selected metric must
+agree at round zero, every trained round and in the final summary. Generated
+predictions and application-specific held-out details must match exactly. Saved
+checkpoint tensor names, shapes and dtypes must match, all tensors must be finite,
+and their largest absolute element difference must be within tolerance. Each
+attempt must retain its own checkpoint directory. Missing evidence fails the check.
+
+The GPU examples `finance_repeatability.yaml`, `stackoverflow_repeatability.yaml`
+and `medical_repeatability.yaml` each run both reference and Flower twice with
+zero tolerance. Start the two-node Ray cluster as described in
+[multi-node execution](multi-node.md), then use, for example:
+
+```bash
+fltest diff examples/configs/finance_repeatability.yaml
+```
+
+These configurations test empirical repeatability on the same hardware and pinned
+software. `deterministic: true` seeds FLTest's RNGs; it does not enable PyTorch's
+strict deterministic-algorithm mode or guarantee bit identity on other GPUs,
+software versions, model sizes or attention implementations. Timing, hostname
+placement and allocator memory measurements are excluded from numerical parity.
+
 ```yaml
 testing:
   differential: {mode: determinism, metric: accuracy, tolerance: 0.0001}

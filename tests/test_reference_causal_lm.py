@@ -258,3 +258,67 @@ def test_reference_lm_rejects_nonfinite_client_update(tmp_path,monkeypatch):
     monkeypatch.setattr('fltest.frameworks.reference.causal_lm.build_hook_runner',poisoned_runner)
     with pytest.raises(ValueError,match='nonfinite'):
         ReferenceAdapter().run_simulation(spec,prepared_data(spec),original(spec,load_env_hooks=False))
+
+
+@pytest.mark.parametrize('application',['finance','stackoverflow','medical'])
+def test_real_cpu_reference_repeats_include_checkpoint_and_prediction_evidence(tmp_path,monkeypatch,application):
+    from fltest.testing.differential import compare_lm_repeats
+    patch_real_models(monkeypatch)
+    spec=parity_specs(tmp_path,application)[0]
+    results=[ReferenceAdapter().run_simulation(spec,prepared_data(spec),
+             build_hook_runner(spec,load_env_hooks=False)) for _ in range(2)]
+    outcome=compare_lm_repeats(spec,*results,metric='loss',eps=0.)
+    assert outcome.status=='PASS',outcome
+    assert outcome.evidence['checkpoint']['max_abs_delta']==0.
+    assert results[0].extras['checkpoint']!=results[1].extras['checkpoint']
+
+
+@pytest.mark.parametrize('change,message',[
+    ('data','provenance differs'),('initial','initial parameter values differ'),
+    ('samples','trained records'),('round_metric','round 1'),('nan_final','nonfinite'),
+    ('missing_final','missing'),('predictions','predictions differs'),('missing_predictions','missing predictions'),
+    ('weights','checkpoint max'),('nan_weights','nonfinite checkpoint'),('shape','shape or dtype'),
+    ('names','tensor names'),('missing_checkpoint','checkpoint evidence'),('same_checkpoint','distinct checkpoint'),
+])
+def test_repeatability_refuses_matching_headline_with_different_evidence(tmp_path,change,message):
+    save_file=pytest.importorskip('safetensors.numpy').save_file
+    from fltest.testing.differential import compare_lm_repeats
+    spec=parity_specs(tmp_path)[0]
+    results=[evidence_result(spec),evidence_result(spec)]
+    for index,result in enumerate(results):
+        for entry in result.history.values():entry['predictions']=[{'sample_id':10,'response':'yes'}]
+        path=tmp_path/str(index);path.mkdir()
+        save_file({'weight':np.ones((2,2),dtype='float32')},str(path/'adapter_model.safetensors'))
+        result.extras['checkpoint']=str(path)
+    target=results[1]
+    if change=='data':target.extras['data']['fingerprint']='other'
+    elif change=='initial':target.extras['initial_parameters_sha256']='other'
+    elif change=='samples':target.history[1]['clients'][0]['trained_sample_ids']=[6]
+    elif change=='round_metric':target.history[1]['loss']=2.
+    elif change=='nan_final':target.final['loss']=float('nan')
+    elif change=='missing_final':del target.final['loss']
+    elif change=='predictions':target.history[1]['predictions'][0]['response']='no'
+    elif change=='missing_predictions':del target.history[1]['predictions']
+    elif change=='missing_checkpoint':del target.extras['checkpoint']
+    elif change=='same_checkpoint':target.extras['checkpoint']=results[0].extras['checkpoint']
+    else:
+        array=np.ones((2,2),dtype='float32');name='weight'
+        if change=='weights':array[0,0]=2.
+        elif change=='nan_weights':array[0,0]=np.nan
+        elif change=='shape':array=np.ones((3,2),dtype='float32')
+        elif change=='names':name='different'
+        save_file({name:array},str(Path(target.extras['checkpoint'])/'adapter_model.safetensors'))
+    outcome=compare_lm_repeats(spec,*results,metric='loss',eps=0.)
+    assert outcome.status=='FAIL' and message in outcome.detail,outcome
+
+
+def test_determinism_command_routes_lm_results_through_strict_evidence_check(tmp_path,monkeypatch):
+    from unittest.mock import Mock
+    spec=parity_specs(tmp_path)[0]
+    results=[evidence_result(spec),evidence_result(spec)]
+    results[1].history[1]['loss']=2.
+    monkeypatch.setattr('fltest.core.orchestrator.expand_run_specs',lambda config:[spec])
+    orchestrator=Mock();orchestrator.run_spec.side_effect=results
+    report=DifferentialTester(orchestrator).determinism(TestConfig(),metric='loss',eps=0.)
+    assert orchestrator.run_spec.call_count==2
+    assert report.outcomes[0].status=='FAIL' and 'round 1' in report.outcomes[0].detail
