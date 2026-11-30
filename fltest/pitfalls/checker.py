@@ -9,9 +9,11 @@ concrete counter-experiments.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
+from numbers import Real
 from typing import Any, Dict, List
 
-from fltest.core.config import ROBUST_AGGREGATORS, TestConfig
+from fltest.core.config import LearningGapConfig, ROBUST_AGGREGATORS, TestConfig
 
 # Attacks the proposal flags as "naive" (Pitfall-1): over-used, weak under strong settings.
 NAIVE_ATTACKS = {"gaussian", "label_flip", "sign_flip"}
@@ -30,6 +32,41 @@ class Finding:
     message: str
     recommendation: str
     evidence: Dict[str, Any] = field(default_factory=dict)
+
+
+def check_learning_gap(result: Dict[str, Any]) -> List[Finding]:
+    """Compare a successful clean LM run to its own round-0 baseline.
+
+    Perturbed runs cannot establish the clean training signal. Missing/nonfinite
+    evidence is not treated as evidence of a small gap.
+    """
+    params = result.get("params", {})
+    if (params.get("task") != "causal_lm" or result.get("status") != "success"
+            or params.get("attacks") or params.get("defenses")):
+        return []
+    settings = LearningGapConfig(**params.get("lm", {}).get("learning_gap", {}))
+    if not settings.enabled:
+        return []
+    history = result.get("history", {})
+    baseline = history.get("0", history.get(0, {})).get(settings.metric)
+    final = result.get("final", {}).get(settings.metric)
+    if any(isinstance(v, bool) or not isinstance(v, Real) or not math.isfinite(v) for v in (baseline, final)):
+        return []
+    improvement = final - baseline if settings.metric == "accuracy" else baseline - final
+    if improvement >= settings.min_improvement:
+        return []
+    name = result.get("run_name", result.get("run_id", "run"))
+    return [Finding(
+        "P3_lm_learning_gap", "Small causal-LM learning signal", "medium",
+        f"{name}: {settings.metric} improvement over round 0 is {improvement:.6g}, "
+        f"below the configured minimum {settings.min_improvement:.6g} "
+        f"(baseline={baseline:.6g}, final={final:.6g}).",
+        "Establish a longer clean baseline or increase lm.local_steps, and review evaluation "
+        "size and optimizer settings before interpreting attack damage or defense costs.",
+        {"run_id": result.get("run_id"), "run_name": name, "metric": settings.metric,
+         "baseline": baseline, "final": final, "improvement": improvement,
+         "min_improvement": settings.min_improvement},
+    )]
 
 
 def _as_list(v):

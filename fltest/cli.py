@@ -153,13 +153,27 @@ def metamorphic(config_path: str, output: str, verbose: bool) -> None:
 
 @cli.command()
 @click.argument("config_path", type=click.Path(exists=True))
-def pitfalls(config_path: str) -> None:
+@click.option("--report", "report_path", type=click.Path(exists=True, dir_okay=False),
+              help="Also check observed learning gaps in a saved run report.")
+def pitfalls(config_path: str, report_path: str | None = None) -> None:
     """Run the pitfall checker and print counter-experiment recommendations."""
     from fltest.core.config import load_config
-    from fltest.pitfalls import check_config, recommend
+    from fltest.pitfalls import check_config, check_learning_gap, recommend
 
     config = load_config(config_path)
     findings = check_config(config)
+    if report_path:
+        import json
+
+        try:
+            document = json.loads(Path(report_path).read_text())
+        except (OSError, ValueError) as exc:
+            raise click.ClickException(f"Unable to read run report: {exc}") from exc
+        if (not isinstance(document, dict) or not isinstance(document.get("runs"), list)
+                or any(not isinstance(run, dict) for run in document["runs"])):
+            raise click.ClickException("Run report must contain a runs list of run objects")
+        for result in document["runs"]:
+            findings.extend(check_learning_gap(result))
 
     click.echo("\n" + "=" * 70 + f"\nPITFALL CHECK: {config.name}\n" + "=" * 70)
     if not findings:

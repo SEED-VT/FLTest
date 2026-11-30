@@ -17,6 +17,7 @@ never specify them by hand.
 from __future__ import annotations
 
 from pathlib import Path
+import math
 from typing import Any, Dict, List, Literal, Optional, Union
 
 import yaml
@@ -50,6 +51,27 @@ class MedicalConfig(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class CosineRoundSchedule(BaseModel):
+    name: Literal["cosine_over_rounds"] = "cosine_over_rounds"
+    min_lr: float = Field(default=1e-6, ge=0, allow_inf_nan=False)
+
+    model_config = {"extra": "forbid"}
+
+
+class LearningGapConfig(BaseModel):
+    enabled: bool = True
+    metric: Literal["accuracy", "loss"] = "accuracy"
+    min_improvement: float = Field(default=0.02, ge=0, allow_inf_nan=False)
+
+    model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def validate_threshold(self):
+        if self.metric == "accuracy" and self.min_improvement > 1:
+            raise ValueError("Accuracy min_improvement must be a fraction in [0, 1]")
+        return self
+
+
 class CausalLMConfig(BaseModel):
     """Pretrained LM training and task-specific data settings."""
 
@@ -72,6 +94,8 @@ class CausalLMConfig(BaseModel):
     micro_batch_size: Optional[int] = Field(default=None, gt=0)
     grad_accum_steps: int = Field(default=1, gt=0)
     attn_implementation: Literal["eager", "sdpa"] = "eager"
+    lr_schedule: Optional[CosineRoundSchedule] = None
+    learning_gap: LearningGapConfig = Field(default_factory=LearningGapConfig)
 
     model_config = {"extra": "forbid"}
 
@@ -90,6 +114,10 @@ class CausalLMConfig(BaseModel):
             values.pop("grad_accum_steps")
         if self.attn_implementation == "eager":
             values.pop("attn_implementation")
+        if self.lr_schedule is None:
+            values.pop("lr_schedule")
+        if self.learning_gap == LearningGapConfig():
+            values.pop("learning_gap")
         return values
 
 
@@ -268,8 +296,11 @@ class RunSpec(BaseModel):
                 raise ValueError("grad_accum_steps requires micro_batch_size")
         elif self.lm.micro_batch_size * self.lm.grad_accum_steps != self.client_batch_size:
             raise ValueError("micro_batch_size * grad_accum_steps must equal client_batch_size")
-        if self.max_test_data_size < 1 or self.server_batch_size < 1 or self.client_lr <= 0:
+        if (self.max_test_data_size < 1 or self.server_batch_size < 1
+                or not math.isfinite(self.client_lr) or self.client_lr <= 0):
             raise ValueError("causal_lm requires positive evaluation sizes and learning rate")
+        if self.lm.lr_schedule is not None and self.lm.lr_schedule.min_lr > self.client_lr:
+            raise ValueError("lr_schedule.min_lr must not exceed client_lr (the maximum learning rate)")
         if self.optimizer not in ("Adam", "AdamW", "SGD"):
             raise ValueError("causal_lm supports Adam, AdamW, or SGD")
         if self.loss_fn != "CrossEntropyLoss":
