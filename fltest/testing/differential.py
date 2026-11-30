@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 from numbers import Real
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -97,6 +98,95 @@ def _lm_evidence_error(members):
     return None
 
 
+def _lm_round_metrics(members, metric, tolerance):
+    histories = [{int(key): value for key, value in result.history.items()} for _, result in members]
+    evidence = {}
+    for rnd in range(members[0][0].num_rounds + 1):
+        values = [history[rnd].get(metric) for history in histories]
+        if any(isinstance(v, bool) or not isinstance(v, Real) or not math.isfinite(v) for v in values):
+            return False, f'missing, nonfinite or invalid {metric} in round {rnd}', evidence
+        evidence[str(rnd)] = values
+        ok, detail = parity(values, tolerance)
+        if not ok:
+            return False, f'round {rnd}: {detail}', evidence
+    return True, 'all rounds agree', evidence
+
+
+def _lm_checkpoint_evidence(spec, first, second, tolerance):
+    """Compare saved tensors, bounding temporary comparison arrays for full models."""
+    import numpy as np
+    from safetensors import safe_open
+
+    paths = [Path(result.extras['checkpoint']).resolve() for result in (first, second)]
+    if paths[0] == paths[1]:
+        raise ValueError('repeat runs must retain distinct checkpoint directories')
+    filename = 'model.safetensors' if spec.lm.method == 'full' else 'adapter_model.safetensors'
+    maximum, count = 0., 0
+    with safe_open(str(paths[0] / filename), framework='numpy') as a, \
+            safe_open(str(paths[1] / filename), framework='numpy') as b:
+        if not list(a.keys()) or set(a.keys()) != set(b.keys()):
+            raise ValueError('checkpoint tensor names differ or are empty')
+        for key in a.keys():
+            x, y = a.get_tensor(key), b.get_tensor(key)
+            if x.shape != y.shape or x.dtype != y.dtype:
+                raise ValueError(f'checkpoint shape or dtype differs: {key}')
+            x, y = x.reshape(-1), y.reshape(-1)
+            for start in range(0, len(x), 65536):
+                left, right = x[start:start + 65536], y[start:start + 65536]
+                if not np.isfinite(left).all() or not np.isfinite(right).all():
+                    raise ValueError(f'nonfinite checkpoint tensor: {key}')
+                if len(left):
+                    maximum = max(maximum, float(np.max(np.abs(left.astype('float64') - right))))
+            count += 1
+    return maximum <= tolerance, {'tensor_count': count, 'max_abs_delta': maximum}
+
+
+def compare_lm_repeats(spec, first, second, metric='accuracy', eps=1e-4):
+    """Audit two completed attempts without running training again."""
+    if not math.isfinite(eps) or eps < 0:
+        raise ValueError('repeatability tolerance must be finite and nonnegative')
+    label = f'{spec.run_name} [{spec.framework}] {spec.dataset} c{spec.num_clients} r{spec.num_rounds}'
+    def outcome(status, detail, evidence=None):
+        return TestOutcome('differential', label, status, detail, evidence or {})
+    if first.status != 'success' or second.status != 'success':
+        return outcome('FAIL', 'a repeat run errored')
+    members = [(spec, first), (spec, second)]
+    error = _lm_evidence_error(members)
+    if error:
+        return outcome('FAIL', error)
+    values = [result.final.get(metric) for _, result in members]
+    if any(isinstance(v, bool) or not isinstance(v, Real) or not math.isfinite(v) for v in values):
+        return outcome('FAIL', f'missing, nonfinite or invalid final {metric}')
+    ok, detail = parity(values, eps)
+    if not ok:
+        return outcome('FAIL', f'final {metric}: {detail}')
+    ok, detail, rounds = _lm_round_metrics(members, metric, eps)
+    evidence = {'final': values, 'rounds': rounds, 'tolerance': eps}
+    if not ok:
+        return outcome('FAIL', detail, evidence)
+    keys = ['predictions']
+    if spec.dataset == 'stackoverflow':
+        keys.append('heldout_user_metrics')
+    if spec.lm.finance_benchmarks is not None:
+        keys.append('finance_benchmark_predictions')
+    histories = [{int(k): v for k, v in result.history.items()} for _, result in members]
+    for rnd in range(spec.num_rounds + 1):
+        for key in keys:
+            if any(key not in history[rnd] for history in histories):
+                return outcome('FAIL', f'missing {key} in round {rnd}', evidence)
+            if histories[0][rnd][key] != histories[1][rnd][key]:
+                return outcome('FAIL', f'{key} differs in round {rnd}', evidence)
+    try:
+        from safetensors import SafetensorError
+        ok, checkpoint = _lm_checkpoint_evidence(spec, first, second, eps)
+    except (OSError, ValueError, TypeError, KeyError, SafetensorError) as exc:
+        return outcome('FAIL', f'invalid checkpoint evidence: {exc}', evidence)
+    evidence['checkpoint'] = checkpoint
+    return outcome('PASS' if ok else 'FAIL',
+                   f'all rounds and predictions agree; checkpoint max|Δ|={checkpoint["max_abs_delta"]:.2e} (eps={eps})',
+                   evidence)
+
+
 @dataclass
 class DifferentialReport:
     mode: str
@@ -159,21 +249,9 @@ class DifferentialTester:
             ok, detail = parity(vals, tolerance)
             evidence = {"frameworks": frameworks, metric: [round(v, 4) for v in vals]}
             if sample.task == 'causal_lm':
-                by_round = {}
-                for rnd in range(sample.num_rounds + 1):
-                    values = [{int(k): v for k, v in result.history.items()}[rnd].get(metric)
-                              for _, result in members]
-                    if any(isinstance(v, bool) or not isinstance(v, Real) or not math.isfinite(v)
-                           for v in values):
-                        ok = False
-                        detail = f'missing, nonfinite or invalid {metric} in round {rnd}'
-                        break
-                    round_ok, round_detail = parity(values, tolerance)
-                    by_round[str(rnd)] = values
-                    if not round_ok:
-                        ok = False
-                        detail = f'round {rnd}: {round_detail}'
-                        break
+                round_ok, round_detail, by_round = _lm_round_metrics(members, metric, tolerance)
+                if not round_ok:
+                    ok, detail = False, round_detail
                 evidence['rounds'] = by_round
             report.outcomes.append(TestOutcome(
                 "differential", label, "PASS" if ok else "FAIL", detail,
@@ -187,6 +265,9 @@ class DifferentialTester:
         for spec in expand_run_specs(config):
             r1 = self.orchestrator.run_spec(spec)
             r2 = self.orchestrator.run_spec(spec)
+            if spec.task == 'causal_lm':
+                report.outcomes.append(compare_lm_repeats(spec, r1, r2, metric, eps))
+                continue
             label = f"{spec.run_name} [{spec.framework}] {spec.dataset} c{spec.num_clients} r{spec.num_rounds}"
             if r1.status != "success" or r2.status != "success":
                 report.outcomes.append(TestOutcome("differential", label, "FAIL", "a repeat run errored"))

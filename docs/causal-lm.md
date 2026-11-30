@@ -191,3 +191,13 @@ full-model training, and next-token evaluation. The [Medical application](medica
 adds micro-batched flashcard training and PubMedQA subset evaluation. Optional DoRA
 remains follow-up work. The [reference backend](reference-causal-lm.md) supports
 sequential LM execution and comparisons against Flower.
+
+The [repeatability checks](differential-testing.md#mode-2-determinism) compare two
+attempts per backend, including per-round evidence and checkpoint tensors.
+`examples/configs/finance_long_learning_check.yaml` provides a 15-round SmolLM2
+learning check with four IID clients, two selected per round, effective batch 8,
+ten local steps and a cosine learning-rate schedule. It uses 256 training rows
+per client and a fixed 64-record holdout. The configured warning threshold is a
+two-percentage-point accuracy gain from round zero; a loss reduction alone does
+not satisfy that threshold. This is a scaled learning check, separate from the
+full 50-client Mistral benchmark configuration.
