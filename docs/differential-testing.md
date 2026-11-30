@@ -9,6 +9,11 @@ A single scalar metric from each run's `final` dict, selected by
 `testing.differential.metric` (default `accuracy`). Typically the final-round global-model
 test accuracy.
 
+For causal LMs, cross-framework testing also compares that metric at round zero
+and every trained round, after verifying initialization, data provenance and
+client training evidence. See [reference LM parity](reference-causal-lm.md) for
+the stricter grouping and evidence requirements.
+
 ## Mode 1: `cross_framework` (parity)
 
 Same logical config, different FL framework ⇒ same final metric within tolerance. This
@@ -37,8 +42,8 @@ testing:
 ```
 
 !!! note "Parity, not bit-identity"
-    Different frameworks use different RNG streams and execution paths, so exact equality is
-    impossible. The reference and Flower backends share FLTest's own weighted-mean
+    Different frameworks can use different RNG streams and execution paths, so exact equality is
+    not guaranteed. The reference and Flower backends share FLTest's own weighted-mean
     aggregation, which keeps them close; the tolerance (default 0.05, as in the project
     slides) absorbs the residual. Choose tolerance to match your metric's natural variance.
 

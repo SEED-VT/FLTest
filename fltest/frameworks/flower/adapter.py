@@ -111,6 +111,10 @@ class FlowerAdapter(FrameworkAdapter):
         )
         driver_runner.run("on_data_distribute", ctx_data)
         c2loader = ctx_data.dist_dict if ctx_data.dist_dict is not None else c2loader
+        if spec.task == 'causal_lm':
+            from fltest.data.causal_lm import causal_parameter_digest
+
+            state_holder['initial_parameters_sha256'] = causal_parameter_digest(init_params)
 
         backend_config = ray_backend_config(
             spec.total_cpus, spec.total_gpus, spec.num_clients, spec.client_resources
@@ -165,4 +169,5 @@ class FlowerAdapter(FrameworkAdapter):
                 checkpoint=state_holder["checkpoint"],
             )
             result.extras[manifest_field(spec)] = state_holder[manifest_field(spec)]
+            result.extras['initial_parameters_sha256'] = state_holder['initial_parameters_sha256']
         return result

@@ -120,6 +120,8 @@ class HookedFedAvg(FedAvg):
             if (failures or any(type(cid) is not int for cid in ids)
                     or len(ids) != len(self._selected_clients) or set(ids) != set(self._selected_clients)):
                 raise RuntimeError(f"Causal-LM round {server_round} has missing or failed clients")
+            # RPC completion order must not choose floating-point summation or tie order.
+            successful.sort(key=lambda result: result[1].metrics['cid'])
             for _, response in successful:
                 if self._spec.lm.lr_schedule is not None:
                     from fltest.core.lm_protocol import validate_round_learning_rate

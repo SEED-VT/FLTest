@@ -134,5 +134,6 @@ arithmetic rather than implementing cryptographic deployment protocols.
 
 The deployment plan's full configuration is 20 IID clients with four selected per
 round, effective batch 16, sequence length 512 and ten local optimizer steps.
-Repeated seeds, the full grid, long clean learning checks, reference-backend parity,
-and the remaining leaderboard benchmarks require further experiments.
+Repeated seeds, the full grid, long clean learning checks and the remaining
+leaderboard benchmarks require further experiments. Small backend comparisons
+are available through [reference LM parity](reference-causal-lm.md).

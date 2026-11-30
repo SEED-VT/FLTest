@@ -29,7 +29,7 @@ def lm_spec(**overrides):
 
 
 @pytest.mark.parametrize("overrides, message", [
-    ({"runs": [{"framework": "reference"}]}, "framework: flwr"),
+    ({"runs": [{"framework": "nvflare"}]}, "framework: flwr"),
     ({"dataset": "ag_news"}, "fingpt"),
     ({"data_distribution": "dirichlet"}, "IID"),
     ({"clients_per_round": 3}, "must not exceed"),

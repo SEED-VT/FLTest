@@ -300,6 +300,15 @@ def manifest_field(spec):
     return "parameter_manifest" if spec.lm.method == "full" else "adapter_manifest"
 
 
+def causal_parameter_digest(parameters):
+    """Fingerprint the transported initialization without retaining a byte copy."""
+    digest = hashlib.sha256()
+    for array in parameters:
+        digest.update(json.dumps((array.dtype.str, array.shape)).encode())
+        digest.update(memoryview(np.ascontiguousarray(array)).cast('B'))
+    return digest.hexdigest()
+
+
 def causal_parameters(model, spec):
     if spec.lm.method == "lora":
         return adapter_parameters(model)

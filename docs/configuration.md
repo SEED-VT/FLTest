@@ -123,6 +123,11 @@ A list of `{framework, name?, ...overrides}`. One entry per framework you want t
 A run entry may also override any top-level knob and may carry its own `attacks`/`defenses`/
 `metrics`. Frameworks: `reference`, `flwr`/`flower`, `nvflare`/`flare`.
 
+For `task: causal_lm`, supported backends are `reference` and `flwr`/`flower`.
+Reference runs sequentially on the local device; it accepts the same explicit
+`client_resources` and sampling settings for [LM parity](reference-causal-lm.md),
+without starting Ray or allocating clients across nodes.
+
 ### `testing:`
 - `differential:` — see [Differential testing](differential-testing.md).
 - `metamorphic:` — a list of relations; see [Metamorphic testing](metamorphic-testing.md).
