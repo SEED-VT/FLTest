@@ -151,12 +151,23 @@ def prepare_finance_data(spec):
         (dict(row, source_id=i) for i, row in enumerate(raw)),
         spec.lm.holdout_fraction, spec.seed,
     )
+    # Preserve the original holdout order/cap when benchmark exclusions are enabled.
     rng = random.Random(spec.seed)
     rng.shuffle(train)
     rng.shuffle(heldout)
+    benchmark_data, benchmark_metadata, tokenizer = None, None, None
+    excluded, train_before_exclusion = [], len(train)
+    if spec.lm.finance_benchmarks is not None:
+        from fltest.data.finance_benchmarks import prepare_finance_benchmarks
+
+        tokenizer = load_tokenizer(spec)
+        benchmark_data, benchmark_metadata, groups = prepare_finance_benchmarks(spec, tokenizer)
+        benchmark_inputs = set().union(*groups.values())
+        excluded = sorted(row['source_id'] for row in train if normalize_text(row['input']) in benchmark_inputs)
+        train = [row for row in train if normalize_text(row['input']) not in benchmark_inputs]
     if len(train) < spec.num_clients:
         raise ValueError("Finance training split has fewer examples than clients")
-    tokenizer = load_tokenizer(spec)
+    tokenizer = tokenizer or load_tokenizer(spec)
     collator = LMCollator(tokenizer.pad_token_id)
     loaders = {}
     for cid in range(spec.num_clients):
@@ -176,7 +187,7 @@ def prepare_finance_data(spec):
     split_digest = hashlib.sha256(
         json.dumps(sorted({normalize_text(row["input"]) for row in heldout})).encode()
     ).hexdigest()
-    return {
+    result = {
         "c2loader": loaders, "test_loader": test_loader,
         "metadata": {
             "model_revision": spec.lm.model_revision,
@@ -193,6 +204,15 @@ def prepare_finance_data(spec):
             "sample_id_definition": "row index in the pinned source dataset train split",
         },
     }
+    if benchmark_data is not None:
+        test_loader.finance_benchmarks = benchmark_data
+        result['metadata'].update(
+            finance_benchmarks=benchmark_metadata,
+            train_rows_before_benchmark_exclusion=train_before_exclusion,
+            excluded_benchmark_train_row_ids=excluded,
+            benchmark_training_exclusion='NFKC/casefold/whitespace-normalized exact input groups from all full benchmark evaluation sets',
+        )
+    return result
 
 
 def get_causal_model(spec):
@@ -459,6 +479,14 @@ def evaluate_causal_model(model, loader, spec, details=None):
             metrics={"exact_match": exact_matches / examples, "label_parse_rate": parsed / examples},
             predictions=predictions,
         )
+    if spec.lm.finance_benchmarks is not None and details is not None:
+        from fltest.data.finance_benchmarks import evaluate_finance_benchmarks
+
+        metrics, benchmark_predictions = evaluate_finance_benchmarks(
+            model, tokenizer, loader.finance_benchmarks, spec,
+        )
+        details['metrics'].update(metrics)
+        details['benchmark_predictions'] = benchmark_predictions
     return total_loss / total_tokens, correct / examples
 
 

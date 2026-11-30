@@ -76,6 +76,10 @@ local optimizer steps is controlled by `lm.local_steps`.
 
 ## Round learning rates and learning signal
 
+For FPB, FIQA and TFNS evaluation, opt into `lm.finance_benchmarks` as described in
+the [Finance benchmark guide](finance-benchmarks.md). Their metrics supplement the
+FinGPT holdout, and benchmark-overlapping training records are excluded explicitly.
+
 `client_lr` remains constant unless `lm.lr_schedule` is set. The optional
 `cosine_over_rounds` schedule uses `client_lr` as its maximum and `min_lr` as its
 minimum. Round 1 uses the maximum; the last training round uses the minimum, with
@@ -102,7 +106,8 @@ warn when the absolute gain is below two percentage points. Findings appear in
 `extras.pitfalls` and terminal output; they do not mark training as failed. Set
 `lm.learning_gap.metric: loss` to check an absolute response/next-token loss
 reduction, adjust `min_improvement` for the evaluation, or set `enabled: false` to
-disable this check. Runs with attacks or defenses are excluded. Medical accuracy
+disable this check. With Finance benchmarks enabled, `metric: finance_benchmark_accuracy`
+checks their unweighted mean instead. Runs with attacks or defenses are excluded. Medical accuracy
 uses PubMedQA while its loss uses held-out flashcards. See the
 [pitfall guide](pitfalls.md) for rechecking saved reports. A short smoke run and
 this heuristic cannot establish benchmark quality or statistical significance.

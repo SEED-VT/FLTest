@@ -51,6 +51,25 @@ class MedicalConfig(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class FinanceBenchmarkConfig(BaseModel):
+    fpb_revision: str = "8d3fe0c36d5feec6b3cc5e455b0fcb4820fb9964"
+    fiqa_revision: str = "74b7dd5d4fc61e0fa5d979bef2c53111ea69c58a"
+    tfns_revision: str = "ccbe24de388e287beb92dd393a335c376b350ac3"
+    max_samples_per_benchmark: Optional[int] = Field(default=None, gt=0)
+    max_total_tokens: int = Field(default=512, ge=16)
+    max_new_tokens: Optional[int] = Field(default=None, gt=0)
+
+    model_config = {"extra": "forbid"}
+
+    @model_validator(mode="after")
+    def validate_generation(self):
+        if self.max_new_tokens is not None and self.max_new_tokens >= self.max_total_tokens:
+            raise ValueError("max_new_tokens must leave room for the benchmark prompt")
+        if any(not value.strip() for value in (self.fpb_revision, self.fiqa_revision, self.tfns_revision)):
+            raise ValueError("Finance benchmark revisions must be nonempty")
+        return self
+
+
 class CosineRoundSchedule(BaseModel):
     name: Literal["cosine_over_rounds"] = "cosine_over_rounds"
     min_lr: float = Field(default=1e-6, ge=0, allow_inf_nan=False)
@@ -60,14 +79,14 @@ class CosineRoundSchedule(BaseModel):
 
 class LearningGapConfig(BaseModel):
     enabled: bool = True
-    metric: Literal["accuracy", "loss"] = "accuracy"
+    metric: Literal["accuracy", "loss", "finance_benchmark_accuracy"] = "accuracy"
     min_improvement: float = Field(default=0.02, ge=0, allow_inf_nan=False)
 
     model_config = {"extra": "forbid"}
 
     @model_validator(mode="after")
     def validate_threshold(self):
-        if self.metric == "accuracy" and self.min_improvement > 1:
+        if self.metric != "loss" and self.min_improvement > 1:
             raise ValueError("Accuracy min_improvement must be a fraction in [0, 1]")
         return self
 
@@ -96,6 +115,7 @@ class CausalLMConfig(BaseModel):
     attn_implementation: Literal["eager", "sdpa"] = "eager"
     lr_schedule: Optional[CosineRoundSchedule] = None
     learning_gap: LearningGapConfig = Field(default_factory=LearningGapConfig)
+    finance_benchmarks: Optional[FinanceBenchmarkConfig] = None
 
     model_config = {"extra": "forbid"}
 
@@ -118,6 +138,8 @@ class CausalLMConfig(BaseModel):
             values.pop("lr_schedule")
         if self.learning_gap == LearningGapConfig():
             values.pop("learning_gap")
+        if self.finance_benchmarks is None:
+            values.pop("finance_benchmarks")
         return values
 
 
@@ -259,7 +281,8 @@ class RunSpec(BaseModel):
         if self.task != "causal_lm":
             if self.lm is not None:
                 raise ValueError("lm settings require task: causal_lm")
-            if set(self.metrics) & {"next_token_accuracy", "perplexity", "pubmedqa_accuracy"}:
+            if set(self.metrics) & {"next_token_accuracy", "perplexity", "pubmedqa_accuracy", "fpb_accuracy",
+                                    "fiqa_accuracy", "tfns_accuracy", "finance_benchmark_accuracy"}:
                 raise ValueError("LM task metrics require their corresponding causal_lm application")
             return self
         if self.lm is None:
@@ -273,6 +296,11 @@ class RunSpec(BaseModel):
             raise ValueError("causal_lm supports flwrlabs/fingpt-sentiment-train, medical flashcards, or stackoverflow")
         if not self.model_name.startswith("hf:"):
             raise ValueError("causal_lm requires a pretrained model_name starting with hf:")
+        if self.lm.finance_benchmarks is not None and not finance:
+            raise ValueError("lm.finance_benchmarks requires the Finance dataset")
+        if (self.lm.learning_gap.metric == "finance_benchmark_accuracy"
+                and self.lm.finance_benchmarks is None):
+            raise ValueError("finance_benchmark_accuracy learning gaps require lm.finance_benchmarks")
         if finance or medical:
             application = "Medical" if medical else "Finance"
             if self.data_distribution != "iid" or self.dataset_partitions != self.num_clients:
@@ -327,6 +355,8 @@ class RunSpec(BaseModel):
             allowed_metrics |= {"next_token_accuracy", "perplexity"}
         if medical:
             allowed_metrics.add("pubmedqa_accuracy")
+        if self.lm.finance_benchmarks is not None:
+            allowed_metrics |= {"fpb_accuracy", "fiqa_accuracy", "tfns_accuracy", "finance_benchmark_accuracy"}
         if set(self.metrics) - allowed_metrics:
             raise ValueError(f"Unsupported causal_lm metrics; choose from {sorted(allowed_metrics)}")
         allowed = {

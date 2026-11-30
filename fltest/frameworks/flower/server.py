@@ -224,8 +224,13 @@ def get_server_app(spec: RunSpec, hook_runner: HookRunner, history: Dict, test_l
                     metrics.update(strategy._last_fit_metrics)
                     metrics.update(strategy._last_server_metrics)
                     metrics["zero_shot_gap"] = acc - history[0]["accuracy"]
-                    if spec.dataset == "stackoverflow" or spec.lm.medical is not None:
+                    if (spec.dataset == "stackoverflow" or spec.lm.medical is not None
+                            or spec.lm.finance_benchmarks is not None):
                         metrics["zero_shot_loss_reduction"] = history[0]["loss"] - loss
+                    if spec.lm.finance_benchmarks is not None:
+                        for name in ('fpb', 'fiqa', 'tfns', 'finance_benchmark'):
+                            key = name + '_accuracy'
+                            metrics[name + '_zero_shot_gap'] = metrics[key] - history[0][key]
                 ctx = HookContext(
                     cfg=spec, framework="flwr", run_name=spec.run_name, round=server_round,
                     global_state=parameters, model=net, test_data=test_loader,
@@ -236,6 +241,8 @@ def get_server_app(spec: RunSpec, hook_runner: HookRunner, history: Dict, test_l
                 history[server_round]["predictions"] = details["predictions"]
                 if "user_metrics" in details:
                     history[server_round]["heldout_user_metrics"] = details["user_metrics"]
+                if "benchmark_predictions" in details:
+                    history[server_round]['finance_benchmark_predictions'] = details['benchmark_predictions']
                 if server_round == spec.num_rounds:
                     state_holder["checkpoint"] = save_adapter_checkpoint(
                         net, spec, state_holder["data_metadata"]

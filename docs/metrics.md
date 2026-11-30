@@ -15,6 +15,14 @@ instead measures token-weighted response-only cross-entropy on held-out flashcar
 Both datasets remain fixed through round 0 and all trained rounds. Reports include
 the accuracy gap and loss reduction relative to the zero-shot baseline.
 
+The optional [Finance benchmarks](finance-benchmarks.md) add `fpb_accuracy`,
+`fiqa_accuracy`, and `tfns_accuracy`, with `finance_benchmark_accuracy` as their
+unweighted mean. These preserve FlowerTune's permissive substring scorer and
+neutral fallback. Each benchmark also records `*_strict_accuracy`,
+`*_label_parse_rate`, `*_evaluation_samples`, and `*_zero_shot_gap` to make
+invalid outputs, subset sizes and changes from round 0 visible. Finance `accuracy`
+and `loss` continue to use the separate FinGPT holdout.
+
 ## Always measured (every backend, every round)
 
 Computed by evaluating the **global model on the central test set** after each round:
